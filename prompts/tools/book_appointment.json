@@ -1,0 +1,48 @@
+{
+  "type": "function",
+  "function": {
+    "name": "book_appointment",
+    "description": "Create a new appointment after the caller confirms a slot returned by check_availability. Replays are idempotent and never send a second SMS.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string",
+          "description": "Service code from the configured service list."
+        },
+        "slot_start": {
+          "type": "string",
+          "description": "Chosen slot in ISO-8601 with offset. The server recomputes validity and enforces business hours."
+        },
+        "customer_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Caller's full name as they said it."
+        },
+        "customer_phone": {
+          "type": "string",
+          "pattern": "^\\+[1-9][0-9]{7,14}$",
+          "description": "Callback number in E.164 format. Read it back before calling."
+        }
+      },
+      "required": ["service", "slot_start", "customer_name", "customer_phone"],
+      "additionalProperties": false
+    }
+  },
+  "server": {
+    "url": "{{APP_PUBLIC_BASE_URL}}/tools/book-appointment",
+    "credentialId": "{{VAPI_SERVER_CREDENTIAL_ID}}",
+    "timeoutSeconds": 5
+  },
+  "messages": [
+    {
+      "type": "request-start",
+      "content": "One moment while I put that in the schedule."
+    },
+    {
+      "type": "request-failed",
+      "content": "I could not complete the booking just now. Let me take your details and have the office call you back."
+    }
+  ]
+}

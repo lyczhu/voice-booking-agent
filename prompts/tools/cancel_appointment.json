@@ -1,0 +1,48 @@
+{
+  "type": "function",
+  "function": {
+    "name": "cancel_appointment",
+    "description": "Cancel a verified existing appointment in both Google Calendar and the database. Returns success only after both systems confirm.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "original_appointment_id": {
+          "type": "string",
+          "description": "Original appointment UUID when known. Otherwise the server locates it by phone and original_slot_start."
+        },
+        "original_slot_start": {
+          "type": "string",
+          "description": "Original appointment start in ISO-8601 with offset."
+        },
+        "customer_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Name that must match the original appointment."
+        },
+        "customer_phone": {
+          "type": "string",
+          "pattern": "^\\+[1-9][0-9]{7,14}$",
+          "description": "E.164 phone that must match the original appointment."
+        }
+      },
+      "required": ["original_slot_start", "customer_name", "customer_phone"],
+      "additionalProperties": false
+    }
+  },
+  "server": {
+    "url": "{{APP_PUBLIC_BASE_URL}}/tools/cancel-appointment",
+    "credentialId": "{{VAPI_SERVER_CREDENTIAL_ID}}",
+    "timeoutSeconds": 5
+  },
+  "messages": [
+    {
+      "type": "request-start",
+      "content": "One moment while I cancel that appointment."
+    },
+    {
+      "type": "request-failed",
+      "content": "I could not cancel the appointment just now. Let me take your details for the office."
+    }
+  ]
+}

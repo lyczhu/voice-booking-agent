@@ -1,0 +1,38 @@
+{
+  "type": "function",
+  "function": {
+    "name": "check_availability",
+    "description": "Return up to three open appointment slots for a service. Always call this before naming any time. Returns open_now and an empty list when nothing is open; never invent availability.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string",
+          "description": "Service code from the business's configured service list."
+        },
+        "preferred_date": {
+          "type": "string",
+          "description": "Preferred ISO date (YYYY-MM-DD) in the tenant timezone. If omitted, preferred_window applies to the first matching date in the booking window."
+        },
+        "preferred_window": {
+          "type": "string",
+          "enum": ["morning", "afternoon", "evening"],
+          "description": "Part of day the caller prefers. Ignored only when neither a date nor a window can be resolved."
+        }
+      },
+      "required": ["service"],
+      "additionalProperties": false
+    }
+  },
+  "server": {
+    "url": "{{APP_PUBLIC_BASE_URL}}/tools/check-availability",
+    "credentialId": "{{VAPI_SERVER_CREDENTIAL_ID}}",
+    "timeoutSeconds": 5
+  },
+  "messages": [
+    {
+      "type": "request-start",
+      "content": "Let me check the schedule."
+    }
+  ]
+}

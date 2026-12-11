@@ -1,0 +1,77 @@
+# Run from the repository root (the image build context is the parent of deploy/).
+# Project directory is deploy/, so deploy/.env is loaded automatically; required variables fail fast.
+# Deploy-only (VAPI_DEPLOY_API_KEY) and eval-only (EVAL_*) variables live outside this file.
+name: voice-booking-agent
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER is required} -d ${POSTGRES_DB:?POSTGRES_DB is required}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # local | acceptance; the service enforces the per-profile requirements at startup.
+      APP_PROFILE: ${APP_PROFILE:?APP_PROFILE is required}
+      APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL:-}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}
+      VAPI_API_KEY: ${VAPI_API_KEY:?VAPI_API_KEY is required}
+      VAPI_ASSISTANT_ID: ${VAPI_ASSISTANT_ID:?VAPI_ASSISTANT_ID is required}
+      VAPI_PHONE_NUMBER_ID: ${VAPI_PHONE_NUMBER_ID:?VAPI_PHONE_NUMBER_ID is required}
+      VAPI_SERVER_CREDENTIAL_ID: ${VAPI_SERVER_CREDENTIAL_ID:?VAPI_SERVER_CREDENTIAL_ID is required}
+      VAPI_HMAC_SECRET: ${VAPI_HMAC_SECRET:?VAPI_HMAC_SECRET is required}
+      GOOGLE_SERVICE_ACCOUNT_FILE: ${GOOGLE_SERVICE_ACCOUNT_FILE:-/app/secrets/google-service-account.json}
+      GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:?GOOGLE_CALENDAR_ID is required}
+      CALENDAR_TOTAL_TIMEOUT_MS: ${CALENDAR_TOTAL_TIMEOUT_MS:-3000}
+      CALENDAR_MAX_ATTEMPTS: ${CALENDAR_MAX_ATTEMPTS:-3}
+      TENANT_NAME: ${TENANT_NAME:?TENANT_NAME is required}
+      TENANT_TIMEZONE: ${TENANT_TIMEZONE:?TENANT_TIMEZONE is required}
+      TENANT_TRANSFER_NUMBER: ${TENANT_TRANSFER_NUMBER:?TENANT_TRANSFER_NUMBER is required}
+      TENANT_EMERGENCY_TRANSFER_NUMBER: ${TENANT_EMERGENCY_TRANSFER_NUMBER:-}
+      TENANT_BOOKING_WINDOW_DAYS: ${TENANT_BOOKING_WINDOW_DAYS:?TENANT_BOOKING_WINDOW_DAYS is required}
+      TENANT_SLOT_MINUTES: ${TENANT_SLOT_MINUTES:?TENANT_SLOT_MINUTES is required}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SUMMARY_MODEL: ${SUMMARY_MODEL:-}
+      HUBSPOT_TOKEN: ${HUBSPOT_TOKEN:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+      DASHBOARD_OPERATOR_TOKEN: ${DASHBOARD_OPERATOR_TOKEN:-}
+      VOICE_LATENCY_P50_BUDGET_MS: ${VOICE_LATENCY_P50_BUDGET_MS:?VOICE_LATENCY_P50_BUDGET_MS is required}
+      VOICE_LATENCY_P95_BUDGET_MS: ${VOICE_LATENCY_P95_BUDGET_MS:?VOICE_LATENCY_P95_BUDGET_MS is required}
+      TOOL_LATENCY_BUDGET_MS: ${TOOL_LATENCY_BUDGET_MS:?TOOL_LATENCY_BUDGET_MS is required}
+    volumes:
+      # On a Linux host run `sudo deploy/prepare-secrets.sh` so uid 10001 can read the key.
+      - ../secrets:/app/secrets:ro
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    healthcheck:
+      # stdlib only: the slim image has no curl.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+volumes:
+  pgdata:

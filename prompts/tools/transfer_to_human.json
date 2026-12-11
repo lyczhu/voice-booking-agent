@@ -1,0 +1,46 @@
+{
+  "type": "transferCall",
+  "name": "transfer_to_human",
+  "description": "Warm-transfer the caller to a person for a home-services emergency, an explicit request for a human, or a request outside scheduling. If the transfer fails, the caller returns to the assistant and a message must be taken.",
+  "destinations": [
+    {
+      "type": "number",
+      "number": "{{TENANT_EMERGENCY_TRANSFER_NUMBER}}",
+      "description": "Use for a gas smell, a carbon-monoxide alarm, smoke or sparks from equipment, a caller who feels dizzy or short of breath, or when the caller says it is an emergency.",
+      "message": "I'm connecting you to the on-call line now. Please stay on the line.",
+      "transferPlan": {
+        "mode": "warm-transfer-experimental",
+        "summaryPlan": {
+          "enabled": true
+        },
+        "fallbackPlan": {
+          "message": "I could not reach the on-call line. Let me take your details for a callback.",
+          "endCallEnabled": false
+        }
+      }
+    },
+    {
+      "type": "number",
+      "number": "{{TENANT_TRANSFER_NUMBER}}",
+      "description": "Use when the caller asks for a person or needs help outside appointment scheduling.",
+      "message": "I'm transferring you to the office now. Please hold.",
+      "transferPlan": {
+        "mode": "warm-transfer-experimental",
+        "summaryPlan": {
+          "enabled": true
+        },
+        "fallbackPlan": {
+          "message": "The office isn't answering right now, so let me take your details instead.",
+          "endCallEnabled": false
+        }
+      }
+    }
+  ],
+  "messages": [
+    {
+      "type": "request-failed",
+      "role": "system",
+      "content": "The transfer could not start. Explain briefly, then use take_message if the caller remains on the line."
+    }
+  ]
+}

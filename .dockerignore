@@ -1,0 +1,13 @@
+.git
+.gitignore
+.dockerignore
+docs
+evals
+secrets
+resolve.json
+backend/.venv
+backend/.pytest_cache
+backend/.ruff_cache
+backend/tests
+**/__pycache__
+*.log

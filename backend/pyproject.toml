@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=84"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voice-booking-agent"
+version = "0.1.0"
+description = "AI phone receptionist for appointment-based businesses: booking, transfer and post-call summaries with measured latency and cost"
+requires-python = ">=3.15"
+dependencies = [
+    "fastapi>=0.167",
+    "uvicorn[standard]>=0.56",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "jsonschema>=4.26",
+    "pyyaml>=6.0.4",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "asyncpg>=0.32",
+    "alembic>=1.20.1",
+    "httpx>=0.29",
+    "google-api-python-client>=2.204.1",
+    "google-auth>=2.63.5",
+    "openai>=3.66",
+    "twilio>=9.14",
+    "tzdata>=2026.6",
+    "prometheus-client>=0.26",
+    "prometheus-fastapi-instrumentator>=8.1.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "pytest-cov>=7.1",
+    "respx>=0.23.1",
+    "ruff>=0.17.7",
+    "testcontainers>=4.15",
+]
+eval = [
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+voice_booking = ["static/*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    "eval: 20-scenario acceptance suite, repeated 3 times",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py315"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S"]
+ignore = ["S101"]

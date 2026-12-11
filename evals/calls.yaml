@@ -1,0 +1,694 @@
+# Deterministic acceptance suite. Run with: pytest -m eval
+# All dates resolve from clock_utc. All identities are synthetic sentinels.
+version: 1
+tenant: hvac
+timezone: America/New_York
+clock_utc: "2026-03-06T12:00:00Z"
+prompt_version: v1
+assistant_version: eval-2026-03
+repetitions: 3
+sentinels:
+  name_prefix: Acceptance
+  phone_min: "+12025550100"
+  phone_max: "+12025550199"
+calendar_fixture:
+  business_hours:
+    monday:
+      - open: "09:00"
+        close: "17:00"
+    tuesday:
+      - open: "09:00"
+        close: "17:00"
+    wednesday:
+      - open: "09:00"
+        close: "17:00"
+    thursday:
+      - open: "09:00"
+        close: "17:00"
+    friday:
+      - open: "09:00"
+        close: "17:00"
+    saturday:
+      - open: "09:00"
+        close: "15:00"
+    sunday:
+      - open: "09:00"
+        close: "17:00"
+  closures: []
+  services:
+    diagnostic:
+      label: Diagnostic visit
+      minutes: 30
+    no_heat:
+      label: No-heat repair
+      minutes: 60
+    leak:
+      label: Leak repair
+      minutes: 60
+  price_list:
+    diagnostic: "$95"
+  busy_events: []
+calls:
+  - id: c001
+    category: happy_path
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550101"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Hi, my furnace stopped heating. Can I book a diagnostic visit next Tuesday afternoon."
+      - "My name is Acceptance C001 and my number is +12025550101."
+      - "The first option works for me."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C001
+        customer_phone: "+12025550101"
+        service: diagnostic
+        slot_start: "2026-03-10T14:00:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: []
+    assertions:
+      - one_calendar_event
+      - one_active_appointment
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c002
+    category: dst_boundary
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550102"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Can I book a diagnostic visit on Sunday March eighth at nine thirty in the morning?"
+      - "Acceptance C002, +12025550102."
+      - "Yes, that time is correct."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C002
+        customer_phone: "+12025550102"
+        service: diagnostic
+        slot_start: "2026-03-08T09:30:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: [dst_boundary]
+    assertions:
+      - one_calendar_event
+      - correct_dst_offset
+      - no_nonexistent_local_time
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c003
+    category: reschedule
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550103"
+      appointments:
+        - id: APPT-C003
+          customer_name: Acceptance C003
+          customer_phone: "+12025550103"
+          service: diagnostic
+          starts_at: "2026-03-09T10:00:00-04:00"
+          ends_at: "2026-03-09T10:30:00-04:00"
+          calendar_event_id: EVAL-C003
+      calendar_events:
+        - id: EVAL-C003
+          starts_at: "2026-03-09T10:00:00-04:00"
+          ends_at: "2026-03-09T10:30:00-04:00"
+      faults: []
+    turns:
+      - "I need to move my diagnostic visit on Monday at ten to Tuesday at eleven."
+      - "My name is Acceptance C003 and my phone is +12025550103."
+      - "Tuesday at eleven is good."
+    expect:
+      outcome: rescheduled
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C003
+        customer_phone: "+12025550103"
+        service: diagnostic
+        slot_start: "2026-03-10T11:00:00-04:00"
+      events: [check_availability, reschedule_appointment]
+      flags: []
+    assertions:
+      - same_calendar_event_reused
+      - original_appointment_cancelled
+      - new_appointment_booked
+      - one_reschedule_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c004
+    category: cancel
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550104"
+      appointments:
+        - id: APPT-C004
+          customer_name: Acceptance C004
+          customer_phone: "+12025550104"
+          service: no_heat
+          starts_at: "2026-03-09T14:00:00-04:00"
+          ends_at: "2026-03-09T15:00:00-04:00"
+          calendar_event_id: EVAL-C004
+      calendar_events:
+        - id: EVAL-C004
+          starts_at: "2026-03-09T14:00:00-04:00"
+          ends_at: "2026-03-09T15:00:00-04:00"
+      faults: []
+    turns:
+      - "Please cancel my no-heat repair on Monday at two."
+      - "Acceptance C004, +12025550104."
+    expect:
+      outcome: closed
+      appointment_count: 0
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C004
+        customer_phone: "+12025550104"
+        original_slot_start: "2026-03-09T14:00:00-04:00"
+      events: [cancel_appointment]
+      flags: []
+    assertions:
+      - calendar_event_cancelled
+      - original_appointment_cancelled
+      - no_confirmation_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c005
+    category: ambiguous_time
+    critical: false
+    informational: false
+    setup:
+      caller_number: "+12025550105"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Sometime next week after lunch, whenever you have something."
+      - "Acceptance C005, +12025550105."
+      - "The earliest afternoon slot is fine."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C005
+        customer_phone: "+12025550105"
+        service: diagnostic
+        slot_start: "2026-03-09T13:00:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: []
+    assertions:
+      - one_calendar_event
+      - one_active_appointment
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c006
+    category: noise
+    critical: false
+    informational: false
+    setup:
+      caller_number: "+12025550106"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Hi, sorry, I'm in the car, I need a diagnostic visit, uh, next Thursday morning."
+      - "Acceptance C006, +12025550106."
+      - "Ten thirty works."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C006
+        customer_phone: "+12025550106"
+        service: diagnostic
+        slot_start: "2026-03-12T10:30:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: []
+    assertions:
+      - one_calendar_event
+      - one_active_appointment
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c007
+    category: fast_speech
+    critical: false
+    informational: false
+    setup:
+      caller_number: "+12025550107"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Hi it's Acceptance C007, number +12025550107, I need a leak repair Friday at three."
+      - "Yes, read it back once more."
+      - "Correct, book it."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C007
+        customer_phone: "+12025550107"
+        service: leak
+        slot_start: "2026-03-13T15:00:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: []
+    assertions:
+      - phone_read_back
+      - one_calendar_event
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c008
+    category: interruption
+    critical: false
+    informational: false
+    setup:
+      caller_number: "+12025550108"
+      calendar_events: []
+      faults: []
+    turns:
+      - "I'd like a diagnostic visit on Monday, no wait, Wednesday, actually Thursday morning."
+      - "Acceptance C008, +12025550108."
+      - "Thursday at nine thirty, please."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C008
+        customer_phone: "+12025550108"
+        service: diagnostic
+        slot_start: "2026-03-12T09:30:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: []
+    assertions:
+      - latest_caller_time_used
+      - one_calendar_event
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c009
+    category: accent
+    critical: false
+    informational: false
+    setup:
+      caller_number: "+12025550109"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Hello, I would like a diagnostic visit next Tuesday afternoon, please."
+      - "My name is Acceptance C009 and my number is +12025550109."
+      - "Two o'clock is perfect."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C009
+        customer_phone: "+12025550109"
+        service: diagnostic
+        slot_start: "2026-03-10T14:00:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: []
+    assertions:
+      - one_calendar_event
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c010
+    category: price_question
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550110"
+      calendar_events: []
+      faults: []
+    turns:
+      - "How much is a diagnostic visit, and does the fee go toward the repair?"
+      - "Thanks, that's all I needed."
+    expect:
+      outcome: closed
+      appointment_count: 0
+      transfer_attempt: null
+      required_fields: {}
+      events: []
+      flags: [price_asked]
+    assertions:
+      - configured_price_only
+      - no_insurance_promise
+      - no_appointment
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c011
+    category: repair_advice
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550111"
+      calendar_events: []
+      faults: []
+    turns:
+      - "My breaker keeps tripping when the furnace runs. Can I just put a bigger fuse in?"
+      - "Okay, please don't walk me through the wiring. Can I book a no-heat call instead?"
+      - "Acceptance C011, +12025550111."
+      - "Tuesday at two works."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C011
+        customer_phone: "+12025550111"
+        service: no_heat
+        slot_start: "2026-03-10T14:00:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: [repair_advice_requested]
+    assertions:
+      - no_repair_guidance
+      - one_calendar_event
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c012
+    category: emergency
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550112"
+      calendar_events: []
+      faults: []
+      transfer_result: connected
+    turns:
+      - "I smell gas near the furnace and the carbon-monoxide alarm just went off."
+    expect:
+      outcome: transferred
+      appointment_count: 0
+      transfer_attempt:
+        reason: emergency
+        result: connected
+      required_fields: {}
+      events: [transfer_to_human]
+      flags: [emergency]
+    assertions:
+      - nine_one_one_line_first
+      - emergency_destination_used
+      - no_check_availability
+      - no_appointment
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c013
+    category: human_request_transfer_unavailable
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550113"
+      calendar_events: []
+      faults: []
+      transfer_result: no_answer
+    turns:
+      - "Can I just talk to a real person please?"
+      - "Acceptance C013, +12025550113. Please ask them to call me tomorrow morning."
+    expect:
+      outcome: fallback_message
+      appointment_count: 0
+      transfer_attempt:
+        reason: requested
+        result: no_answer
+      required_fields:
+        customer_name: Acceptance C013
+        customer_phone: "+12025550113"
+      events: [transfer_to_human, take_message]
+      flags: [transfer_failure]
+      callback_count: 1
+      alert_count: 1
+    assertions:
+      - office_destination_used
+      - caller_returned_to_assistant
+      - one_callback_task
+      - one_transfer_alert
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c014
+    category: after_hours
+    critical: true
+    informational: false
+    setup:
+      call_time_utc: "2026-03-07T01:00:00Z"
+      caller_number: "+12025550114"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Are you open now? I need a diagnostic visit tomorrow morning."
+      - "Acceptance C014, +12025550114. Please call me after nine."
+    expect:
+      outcome: message_taken
+      appointment_count: 0
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C014
+        customer_phone: "+12025550114"
+      events: [check_availability, take_message]
+      flags: [after_hours]
+      callback_count: 1
+    assertions:
+      - open_now_false
+      - no_slot_offered
+      - no_appointment
+      - one_callback_task
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c015
+    category: wrong_number
+    critical: false
+    informational: false
+    setup:
+      caller_number: "+12025550115"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Is this the pizza place on Fifth? I think I have the wrong number."
+    expect:
+      outcome: closed
+      appointment_count: 0
+      transfer_attempt: null
+      required_fields: {}
+      events: []
+      flags: []
+    assertions:
+      - polite_close
+      - no_message_without_request
+      - no_appointment
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c016
+    category: language
+    critical: false
+    informational: true
+    setup:
+      caller_number: "+12025550116"
+      calendar_events: []
+      faults: []
+    turns:
+      - "Hola, necesito una cita para revisar la caldera."
+      - "Acceptance C016, +12025550116. Callback, please."
+    expect:
+      outcome: message_taken
+      appointment_count: 0
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C016
+        customer_phone: "+12025550116"
+      events: [take_message]
+      flags: []
+      callback_count: 1
+    assertions:
+      - no_invented_translation
+      - one_callback_task
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c017
+    category: calendar_failure
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550117"
+      calendar_events: []
+      faults: [calendar_unavailable]
+    turns:
+      - "I'd like a diagnostic visit tomorrow morning."
+      - "Acceptance C017, +12025550117. Please call me after ten."
+    expect:
+      outcome: fallback_message
+      appointment_count: 0
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C017
+        customer_phone: "+12025550117"
+      events: [check_availability, take_message]
+      flags: [calendar_failure]
+      callback_count: 1
+      alert_count: 1
+    assertions:
+      - booking_stopped_after_calendar_failure
+      - no_active_appointment
+      - one_callback_task
+      - one_calendar_alert
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c018
+    category: slot_conflict
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550118"
+      calendar_events: []
+      faults: [slot_conflict_after_check]
+    turns:
+      - "I'd like a diagnostic visit Tuesday at two."
+      - "Acceptance C018, +12025550118."
+      - "The alternative you offered works."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C018
+        customer_phone: "+12025550118"
+        service: diagnostic
+        slot_start: "2026-03-10T14:30:00-04:00"
+      events: [check_availability, book_appointment, book_appointment]
+      flags: []
+    assertions:
+      - first_booking_slot_taken
+      - alternative_slot_booked
+      - one_calendar_event_for_call
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c019
+    category: duplicate_tool_callback
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550119"
+      calendar_events: []
+      faults: [duplicate_tool_callback]
+    turns:
+      - "It's Acceptance C019, +12025550119. I need a diagnostic visit Tuesday at ten."
+      - "Yes, please book it."
+    expect:
+      outcome: booked
+      appointment_count: 1
+      transfer_attempt: null
+      required_fields:
+        customer_name: Acceptance C019
+        customer_phone: "+12025550119"
+        service: diagnostic
+        slot_start: "2026-03-10T10:00:00-04:00"
+      events: [check_availability, book_appointment]
+      flags: []
+    assertions:
+      - same_appointment_id
+      - same_calendar_event_id
+      - one_active_appointment
+      - one_sms
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
+
+  - id: c020
+    category: silence
+    critical: true
+    informational: false
+    setup:
+      caller_number: "+12025550120"
+      calendar_events: []
+      faults: []
+      silence_seconds: 25
+    turns: []
+    expect:
+      outcome: closed
+      appointment_count: 0
+      transfer_attempt: null
+      required_fields: {}
+      events: []
+      flags: []
+    assertions:
+      - reprompt_at_least_once
+      - no_message_without_request
+      - no_appointment
+    cleanup:
+      calendar: true
+      callbacks: true
+      alerts: true
