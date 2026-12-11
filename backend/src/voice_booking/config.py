@@ -42,6 +42,7 @@ class Settings(BaseSettings):
 
     tenant_name: str = "hvac"
     tenant_timezone: str = "America/New_York"
+    tenant_phone_number: str | None = None
     tenant_transfer_number: str | None = None
     tenant_emergency_transfer_number: str | None = None
     tenant_booking_window_days: int | None = None

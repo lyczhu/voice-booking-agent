@@ -5,9 +5,11 @@ from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from voice_booking import models
+
 config = context.config
 
-target_metadata = None
+target_metadata = models.Base.metadata
 
 
 def database_url() -> str:
