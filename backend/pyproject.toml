@@ -48,6 +48,8 @@ where = ["src"]
 voice_booking = ["static/*"]
 
 [tool.pytest.ini_options]
+# Acceptance suite talks to real platforms and runs only when asked for: `pytest -m eval`.
+addopts = "-m 'not eval'"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
@@ -63,3 +65,7 @@ src = ["src"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC", "S"]
 ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests pass placeholder credentials on purpose; the hardcoded-secret rules guard real code.
+"tests/**" = ["S105", "S106", "S107"]

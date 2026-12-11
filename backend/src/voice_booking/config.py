@@ -1,0 +1,86 @@
+"""Runtime configuration: only the contract-fixed defaults live here, everything else is
+mandatory from the environment, so a wrong profile fails at startup rather than at the first
+webhook.
+"""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Profile = Literal["local", "acceptance"]
+
+# Unsigned webhooks would be trusted and the read-only dashboard would be open to anyone with
+# the URL, so these credentials are optional only for the local profile.
+REQUIRED_OUTSIDE_LOCAL = (
+    "vapi_hmac_secret",
+    "vapi_server_credential_id",
+    "dashboard_operator_token",
+)
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=None, extra="ignore")
+
+    app_profile: Profile = "local"
+    app_port: int = 8000
+    app_public_base_url: str = ""
+    database_url: str = ""
+
+    vapi_api_key: str | None = None
+    vapi_deploy_api_key: str | None = None
+    vapi_assistant_id: str | None = None
+    vapi_phone_number_id: str | None = None
+    vapi_server_credential_id: str | None = None
+    vapi_hmac_secret: str | None = None
+
+    google_service_account_file: str | None = None
+    google_calendar_id: str | None = None
+    calendar_total_timeout_ms: int = 3000
+    calendar_max_attempts: int = 3
+
+    tenant_name: str = "hvac"
+    tenant_timezone: str = "America/New_York"
+    tenant_transfer_number: str | None = None
+    tenant_emergency_transfer_number: str | None = None
+    tenant_booking_window_days: int | None = None
+    tenant_slot_minutes: int | None = None
+
+    openai_api_key: str | None = None
+    summary_model: str | None = None
+    hubspot_token: str | None = None
+    twilio_account_sid: str | None = None
+    twilio_auth_token: str | None = None
+    twilio_from_number: str | None = None
+
+    dashboard_operator_token: str | None = None
+
+    voice_latency_p50_budget_ms: int | None = None
+    voice_latency_p95_budget_ms: int | None = None
+    tool_latency_budget_ms: int | None = None
+
+    eval_clock_utc: str | None = None
+    eval_repetitions: int = 3
+    eval_output_dir: str = "evals/output"
+
+    @property
+    def verify_vapi_signature(self) -> bool:
+        return self.app_profile != "local"
+
+    @model_validator(mode="after")
+    def _require_credentials_outside_local(self) -> Settings:
+        if self.app_profile == "local":
+            return self
+        missing = [name.upper() for name in REQUIRED_OUTSIDE_LOCAL if not getattr(self, name)]
+        if missing:
+            raise ValueError(
+                f"APP_PROFILE={self.app_profile} requires {', '.join(missing)}; "
+                "set them in the environment (see deploy/.env.example)"
+            )
+        return self
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
