@@ -4,6 +4,7 @@ identifiers and error codes only, never a full name, phone number or transcript.
 
 import logging
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from uuid import uuid4
@@ -16,6 +17,18 @@ CORRELATION_ID_HEADER = "x-correlation-id"
 logger = logging.getLogger("voice_booking.request")
 
 _correlation_id: ContextVar[str | None] = ContextVar("correlation_id", default=None)
+
+# Ring buffer, not a counter: the webhook budget has to stay recomputable (p95) after the
+# fact, in tests and in the dashboard, without shipping a metrics backend.
+_request_latencies_ms: deque[float] = deque(maxlen=1000)
+
+
+def record_request_latency(duration_ms: float) -> None:
+    _request_latencies_ms.append(duration_ms)
+
+
+def request_latency_samples() -> list[float]:
+    return list(_request_latencies_ms)
 
 
 def current_correlation_id() -> str | None:

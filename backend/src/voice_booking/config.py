@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     vapi_phone_number_id: str | None = None
     vapi_server_credential_id: str | None = None
     vapi_hmac_secret: str | None = None
+    # None means the profile decides, so a local stack can still exercise signed deliveries.
+    vapi_verify_signature: bool | None = None
 
     google_service_account_file: str | None = None
     google_calendar_id: str | None = None
@@ -67,12 +69,19 @@ class Settings(BaseSettings):
 
     @property
     def verify_vapi_signature(self) -> bool:
+        if self.vapi_verify_signature is not None:
+            return self.vapi_verify_signature
         return self.app_profile != "local"
 
     @model_validator(mode="after")
     def _require_credentials_outside_local(self) -> Settings:
         if self.app_profile == "local":
             return self
+        if self.vapi_verify_signature is False:
+            raise ValueError(
+                f"APP_PROFILE={self.app_profile} cannot set VAPI_VERIFY_SIGNATURE=false; "
+                "unsigned webhooks are only accepted locally"
+            )
         missing = [name.upper() for name in REQUIRED_OUTSIDE_LOCAL if not getattr(self, name)]
         if missing:
             raise ValueError(

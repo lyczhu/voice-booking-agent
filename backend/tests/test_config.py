@@ -52,6 +52,23 @@ def test_acceptance_profile_accepts_complete_credentials():
     assert settings.verify_vapi_signature is True
 
 
+def test_local_profile_can_force_signature_verification():
+    settings = Settings(app_profile="local", vapi_verify_signature=True)
+
+    assert settings.verify_vapi_signature is True
+
+
+def test_non_local_profile_cannot_switch_verification_off():
+    with pytest.raises(ValidationError):
+        Settings(
+            app_profile="acceptance",
+            vapi_hmac_secret="hmac",
+            vapi_server_credential_id="credential",
+            dashboard_operator_token="operator",
+            vapi_verify_signature=False,
+        )
+
+
 def test_unknown_profile_is_rejected():
     with pytest.raises(ValidationError):
         Settings(app_profile="staging")
