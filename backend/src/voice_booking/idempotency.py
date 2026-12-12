@@ -39,6 +39,10 @@ def job_key(call_id: uuid.UUID, job_type: str) -> str:
     return _sha(call_id, job_type)
 
 
+def sms_confirmation_key(call_id: uuid.UUID, appointment_id: uuid.UUID | None) -> str:
+    return _sha(call_id, "sms_confirmation", appointment_id or "unbooked")
+
+
 def _instant(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)

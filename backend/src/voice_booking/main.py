@@ -4,6 +4,7 @@ from voice_booking.calendar_adapter import calendar_scope
 from voice_booking.config import get_settings
 from voice_booking.db import database_scope
 from voice_booking.observability import CorrelationIdMiddleware
+from voice_booking.outbox import outbox_scope
 from voice_booking.routes.tools import TOOL_RATE_LIMIT, TOOL_RATE_WINDOW_SECONDS
 from voice_booking.routes.tools import router as tools_router
 from voice_booking.routes.webhooks import router as webhooks_router
@@ -19,6 +20,7 @@ def create_app() -> FastAPI:
             Depends(get_settings, scope="lifespan"),
             Depends(database_scope, scope="lifespan"),
             Depends(calendar_scope, scope="lifespan"),
+            Depends(outbox_scope, scope="lifespan"),
         ],
     )
     app.state.rate_limiter = RateLimiter(TOOL_RATE_LIMIT, TOOL_RATE_WINDOW_SECONDS)

@@ -22,6 +22,7 @@ from voice_booking.availability import AvailabilityConfig, BusyEvent, generate_s
 from voice_booking.calendar_adapter import CalendarAdapter, CalendarError, CalendarEvent
 from voice_booking.idempotency import appointment_key, booking_fallback_key, reschedule_key
 from voice_booking.models import Appointment, CallbackTask, Tenant
+from voice_booking.outbox import enqueue_sms_confirmation
 
 CALENDAR_UNAVAILABLE = "calendar_unavailable"
 NEEDS_RECONCILIATION = "needs_reconciliation"
@@ -134,6 +135,11 @@ async def book_appointment(
             reason=NEEDS_RECONCILIATION,
         )
 
+    await enqueue_sms_confirmation(
+        session, tenant_id=tenant_id, call_id=call_id, appointment_id=appointment_id
+    )
+    await _commit(session)
+
     return AppointmentResult(
         "booked", appointment_id, calendar_event_id=event.event_id, calendar_event_key=key
     )
@@ -236,6 +242,11 @@ async def reschedule_appointment(
             calendar_event_key=key,
             reason=NEEDS_RECONCILIATION,
         )
+
+    await enqueue_sms_confirmation(
+        session, tenant_id=tenant_id, call_id=call_id, appointment_id=new_id
+    )
+    await _commit(session)
 
     return AppointmentResult(
         "rescheduled",

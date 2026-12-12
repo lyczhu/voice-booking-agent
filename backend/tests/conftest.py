@@ -15,6 +15,7 @@ from testcontainers.community.postgres import PostgresContainer
 
 from voice_booking.bootstrap import bootstrap_tenant
 from voice_booking.config import Settings, get_settings
+from voice_booking.models import Call, Tenant
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,6 +71,37 @@ async def db_session(migrated_database: str) -> AsyncIterator[AsyncSession]:
             await session.execute(TRUNCATE_ALL)
             await session.commit()
     await engine.dispose()
+
+
+@pytest.fixture
+async def tenant_and_call(db_session: AsyncSession) -> tuple[Tenant, Call]:
+    tenant = Tenant(
+        slug="hvac",
+        display_name="HVAC",
+        timezone="America/New_York",
+        business_hours={"closures": []},
+        services=[{"code": "diagnostic", "label": "Diagnostic visit", "minutes": 30}],
+        transfer_number="+12025550150",
+        calendar_id="calendar-1",
+        phone_number_e164="+12025550100",
+        vapi_phone_number_id="pn-1",
+        booking_window_days=14,
+        slot_minutes=30,
+        booking_buffer_minutes=0,
+    )
+    db_session.add(tenant)
+    await db_session.flush()
+    call = Call(
+        tenant_id=tenant.id,
+        vapi_call_id="vapi-call-1",
+        from_number="+12025550101",
+        to_number="+12025550100",
+        finalization_status="final",
+        transferred_to_human=False,
+    )
+    db_session.add(call)
+    await db_session.flush()
+    return tenant, call
 
 
 async def _run(url: str, statement: Any) -> list[dict[str, Any]]:
