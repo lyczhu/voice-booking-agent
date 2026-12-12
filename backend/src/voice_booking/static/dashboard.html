@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Voice Booking 运营看板</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 24px; line-height: 1.5; }
+      header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+      h1 { font-size: 20px; margin: 0; }
+      h2 { font-size: 16px; margin: 28px 0 8px; }
+      .token { display: flex; gap: 8px; }
+      .token input { width: 220px; padding: 6px 8px; }
+      .muted { opacity: 0.7; font-size: 13px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+      .card { border: 1px solid currentColor; border-radius: 8px; padding: 12px; }
+      .card .value { font-size: 22px; font-variant-numeric: tabular-nums; }
+      table { width: 100%; border-collapse: collapse; font-size: 14px; }
+      th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(127, 127, 127, 0.35); }
+      .missing { color: #b45309; }
+      .error { color: #b91c1c; }
+      #eval-status { margin-top: 8px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Voice Booking 运营看板</h1>
+      <form class="token" id="token-form">
+        <label for="token">操作员 token</label>
+        <input id="token" type="password" autocomplete="off" required />
+        <button type="submit">连接</button>
+      </form>
+    </header>
+    <p class="muted" id="status">尚未连接。token 只保存在本页内存，不写入页面或本地存储。</p>
+
+    <section>
+      <h2>指标</h2>
+      <div class="grid" id="summary"></div>
+      <p class="muted" id="summary-meta"></p>
+      <p class="missing" id="summary-missing"></p>
+      <p id="eval-status">尚无有效评测</p>
+    </section>
+
+    <section>
+      <h2>通话</h2>
+      <table>
+        <thead><tr><th>通话</th><th>来电</th><th>姓名</th><th>outcome</th><th>意图</th><th>开始</th></tr></thead>
+        <tbody id="calls"></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>回呼任务</h2>
+      <table>
+        <thead><tr><th>姓名</th><th>电话</th><th>原因</th><th>偏好时间</th><th>状态</th></tr></thead>
+        <tbody id="callbacks"></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>告警</h2>
+      <table>
+        <thead><tr><th>类型</th><th>级别</th><th>状态</th><th>去重键</th><th>创建时间</th></tr></thead>
+        <tbody id="alerts"></tbody>
+      </table>
+    </section>
+
+    <script src="/static/dashboard.js"></script>
+  </body>
+</html>
