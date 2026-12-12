@@ -22,7 +22,7 @@ from voice_booking.db import Database, DatabaseDep
 from voice_booking.models import Call, Tenant, TransferAttempt, WebhookEvent
 from voice_booking.observability import record_request_latency
 from voice_booking.outbox import enqueue_call_jobs
-from voice_booking.security import WebhookSignatureError, verify_signature
+from voice_booking.security import MAX_BODY_BYTES, authenticate
 from voice_booking.vapi_events import (
     CLOSED_OUTCOME,
     CallRef,
@@ -52,17 +52,13 @@ async def receive(request: Request, settings: SettingsDep, database: DatabaseDep
 
 async def _handle(request: Request, settings: Settings, database: Database | None) -> Response:
     raw_body = await request.body()
+    if len(raw_body) > MAX_BODY_BYTES:
+        return JSONResponse({"error": "request_too_large"}, status_code=413)
 
-    if settings.verify_vapi_signature:
-        secret = settings.vapi_hmac_secret
-        if not secret:
-            logger.error("webhook_hmac_secret_missing")
-            return JSONResponse({"error": "hmac_secret_missing"}, status_code=401)
-        try:
-            verify_signature(raw_body, request.headers, secret)
-        except WebhookSignatureError as error:
-            logger.warning("webhook_rejected reason=%s", error.reason)
-            return JSONResponse({"error": error.reason}, status_code=401)
+    rejected = authenticate(raw_body, request.headers, settings)
+    if rejected is not None:
+        logger.warning("webhook_rejected reason=%s", rejected)
+        return JSONResponse({"error": rejected}, status_code=401)
 
     try:
         payload = json.loads(raw_body)

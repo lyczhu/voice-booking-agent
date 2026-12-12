@@ -1,8 +1,10 @@
 """Normalises Vapi server messages into internal commands.
 
-Raw Vapi payload names exist only in this module, so routes and services never see them.
+Raw Vapi payload and response names exist only in this module, so routes and services never see
+them.
 """
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -85,6 +87,26 @@ class UnknownEvent:
 
 
 @dataclass(frozen=True)
+class ToolCallCommand:
+    tool_call_id: str
+    name: str
+    arguments: Any
+
+
+@dataclass(frozen=True)
+class ToolCallsEnvelope:
+    calls: tuple[ToolCallCommand, ...]
+    call: CallRef
+
+
+@dataclass(frozen=True)
+class ToolCallOutcome:
+    tool_call_id: str
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class MissingEndReport:
     outcome: str
     alert_type: str = END_REPORT_MISSING_ALERT
@@ -140,6 +162,46 @@ class VapiEventAdapter:
             )
 
         return UnknownEvent(event_type)
+
+    def normalize_tool_calls(self, payload: dict[str, Any]) -> ToolCallsEnvelope | None:
+        message = payload.get("message") if isinstance(payload, dict) else None
+        if not isinstance(message, dict):
+            return None
+        raw_calls = message.get("toolCallList")
+        if not isinstance(raw_calls, list) or not raw_calls:
+            return None
+
+        calls: list[ToolCallCommand] = []
+        for item in raw_calls:
+            if not isinstance(item, dict) or not item.get("id"):
+                return None
+            function = item.get("function")
+            if not isinstance(function, dict) or not function.get("name"):
+                return None
+            calls.append(
+                ToolCallCommand(
+                    tool_call_id=str(item["id"]),
+                    name=str(function["name"]),
+                    arguments=function.get("arguments", {}),
+                )
+            )
+
+        call = _call_ref(message.get("call"))
+        if call is None:
+            return None
+        return ToolCallsEnvelope(calls=tuple(calls), call=call)
+
+
+def render_tool_results(outcomes: list[ToolCallOutcome]) -> dict[str, Any]:
+    results: list[dict[str, Any]] = []
+    for outcome in outcomes:
+        entry: dict[str, Any] = {"toolCallId": outcome.tool_call_id}
+        if outcome.error is not None:
+            entry["error"] = outcome.error
+        else:
+            entry["result"] = json.dumps(outcome.result or {}, separators=(",", ":"))
+        results.append(entry)
+    return {"results": results}
 
 
 def converge_without_end_report(

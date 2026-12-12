@@ -10,9 +10,12 @@ from voice_booking.vapi_events import (
     EndOfCallReport,
     MissingEndReport,
     StatusUpdate,
+    ToolCallCommand,
+    ToolCallOutcome,
     UnknownEvent,
     VapiEventAdapter,
     converge_without_end_report,
+    render_tool_results,
 )
 
 RAW_FIELD_NAMES = ("toolCallList", "toolCallId", "fallbackPlan", "phoneNumber.id", "costBreakdown")
@@ -181,6 +184,64 @@ def test_raw_vapi_field_names_stay_inside_the_adapter():
     )
 
     assert offenders == []
+
+
+def test_tool_call_envelope_is_normalised_into_commands(adapter: VapiEventAdapter):
+    envelope = adapter.normalize_tool_calls(
+        {
+            "message": {
+                "toolCallList": [
+                    {
+                        "id": "tc_1",
+                        "function": {
+                            "name": "check_availability",
+                            "arguments": {"service": "diagnostic"},
+                        },
+                    }
+                ],
+                "call": CALL,
+            }
+        }
+    )
+
+    assert envelope is not None
+    assert envelope.call.vapi_call_id == "vapi-call-1"
+    assert envelope.calls == (
+        ToolCallCommand("tc_1", "check_availability", {"service": "diagnostic"}),
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"message": {}},
+        {"message": {"toolCallList": []}},
+        {"message": {"toolCallList": [{"function": {"name": "take_message"}}]}},
+        {"message": {"toolCallList": [{"id": "tc_1", "function": {}}]}},
+        {"message": {"toolCallList": [{"id": "tc_1", "function": {"name": "take_message"}}]}},
+    ],
+)
+def test_malformed_tool_call_envelopes_are_rejected(
+    adapter: VapiEventAdapter, payload: dict
+):
+    assert adapter.normalize_tool_calls(payload) is None
+
+
+def test_tool_results_carry_result_or_error_but_never_both():
+    rendered = render_tool_results(
+        [
+            ToolCallOutcome(tool_call_id="tc_1", result={"status": "ok"}),
+            ToolCallOutcome(tool_call_id="tc_2", error="unknown tool"),
+        ]
+    )
+
+    assert rendered == {
+        "results": [
+            {"toolCallId": "tc_1", "result": '{"status":"ok"}'},
+            {"toolCallId": "tc_2", "error": "unknown tool"},
+        ]
+    }
 
 
 def test_call_without_end_report_converges_after_the_grace_window():

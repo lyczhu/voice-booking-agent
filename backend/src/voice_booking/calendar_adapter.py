@@ -6,16 +6,18 @@ and the database commit can be repaired by looking the event up instead of creat
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
 import httpx
+from fastapi import Depends
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import service_account
 
 from voice_booking.availability import BusyEvent
+from voice_booking.config import Settings, get_settings
 
 CALENDAR_API_URL = "https://www.googleapis.com/calendar/v3"
 CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
@@ -370,3 +372,66 @@ def _parse_datetime(node: dict[str, Any]) -> datetime:
 
 def _rfc3339(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class UnconfiguredCalendarAdapter:
+    """No credentials: every call fails, so booking degrades to a callback instead of a lie."""
+
+    async def list_busy(self, time_min: datetime, time_max: datetime) -> Sequence[BusyEvent]:
+        raise CalendarUnavailable("calendar is not configured")
+
+    async def find_by_key(self, key: str) -> Sequence[CalendarEvent]:
+        raise CalendarUnavailable("calendar is not configured")
+
+    async def create(
+        self,
+        *,
+        key: str,
+        summary: str,
+        starts_at: datetime,
+        ends_at: datetime,
+        timezone: str,
+        description: str = "",
+    ) -> CalendarEvent:
+        raise CalendarUnavailable("calendar is not configured")
+
+    async def move(
+        self,
+        event_id: str,
+        *,
+        key: str,
+        starts_at: datetime,
+        ends_at: datetime,
+        timezone: str,
+    ) -> CalendarEvent:
+        raise CalendarUnavailable("calendar is not configured")
+
+    async def cancel(self, event_id: str) -> None:
+        raise CalendarUnavailable("calendar is not configured")
+
+
+SettingsDep = Annotated[Settings, Depends(get_settings, scope="lifespan")]
+
+
+def build_calendar_adapter(settings: Settings) -> CalendarAdapter:
+    if settings.google_service_account_file and settings.google_calendar_id:
+        return GoogleCalendarAdapter.from_service_account(
+            settings.google_calendar_id,
+            settings.google_service_account_file,
+            deadline_ms=settings.calendar_total_timeout_ms,
+            attempts=settings.calendar_max_attempts,
+        )
+    return UnconfiguredCalendarAdapter()
+
+
+async def calendar_scope(settings: SettingsDep) -> AsyncIterator[CalendarAdapter]:
+    adapter = build_calendar_adapter(settings)
+    try:
+        yield adapter
+    finally:
+        close = getattr(adapter, "aclose", None)
+        if close is not None:
+            await close()
+
+
+CalendarDep = Annotated[CalendarAdapter, Depends(calendar_scope, scope="lifespan")]

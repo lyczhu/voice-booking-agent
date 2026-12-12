@@ -1,4 +1,4 @@
-"""Vapi webhook authentication.
+"""Inbound request trust: Vapi HMAC, a body cap and an in-process rate limiter.
 
 Only the Custom Credential HMAC path exists: sha256 over "{timestamp}.{raw_body}", hex digest,
 constant-time comparison and a 300 s replay window. No shared-secret header is consulted.
@@ -7,11 +7,15 @@ constant-time comparison and a 300 s replay window. No shared-secret header is c
 import hashlib
 import hmac
 import time
+from collections import deque
 from collections.abc import Mapping
+
+from voice_booking.config import Settings
 
 SIGNATURE_HEADER = "x-signature"
 TIMESTAMP_HEADER = "x-timestamp"
 REPLAY_WINDOW_SECONDS = 300
+MAX_BODY_BYTES = 64 * 1024
 
 
 class WebhookSignatureError(Exception):
@@ -47,3 +51,37 @@ def verify_signature(
 
     if not hmac.compare_digest(compute_signature(secret, timestamp, raw_body), signature.strip().lower()):
         raise WebhookSignatureError("invalid_signature")
+
+
+def authenticate(
+    raw_body: bytes, headers: Mapping[str, str], settings: Settings
+) -> str | None:
+    """Return the rejection code, or None when the request may proceed."""
+    if not settings.verify_vapi_signature:
+        return None
+    if not settings.vapi_hmac_secret:
+        return "hmac_secret_missing"
+    try:
+        verify_signature(raw_body, headers, settings.vapi_hmac_secret)
+    except WebhookSignatureError as error:
+        return error.reason
+    return None
+
+
+class RateLimiter:
+    """Per-key sliding window; in-process because there is one instance per deployment."""
+
+    def __init__(self, limit: int, window_seconds: float = 10.0) -> None:
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = {}
+
+    def allow(self, key: str, *, now: float | None = None) -> bool:
+        moment = time.monotonic() if now is None else now
+        hits = self._hits.setdefault(key, deque())
+        while hits and moment - hits[0] >= self.window_seconds:
+            hits.popleft()
+        if len(hits) >= self.limit:
+            return False
+        hits.append(moment)
+        return True
