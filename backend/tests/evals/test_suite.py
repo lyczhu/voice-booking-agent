@@ -1,0 +1,146 @@
+"""The acceptance run: ``pytest -m eval``.
+
+A missing credential or a missing chat transport is a configuration error, so it fails loudly
+instead of skipping: a silent skip would look like a green acceptance run.
+"""
+
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from tests.evals.fixtures import reset_database, seed_case, seed_tenant
+from tests.evals.loader import load_suite
+from tests.evals.report import CaseResult, evaluate_gates, write_report
+from tests.evals.runner import ChatTransport, observe, score
+from voice_booking.config import Settings, get_settings
+from voice_booking.db import Database
+from voice_booking.metrics import config_hash
+
+pytestmark = pytest.mark.eval
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SUITE_PATH = REPO_ROOT / "evals" / "calls.yaml"
+OUTPUT_ROOT = Path(os.environ.get("EVAL_OUTPUT_DIR") or REPO_ROOT / "evals" / "output")
+REQUIRED_ENV = ("VAPI_API_KEY", "VAPI_ASSISTANT_ID", "APP_PUBLIC_BASE_URL", "DATABASE_URL")
+
+
+def _transport() -> ChatTransport:
+    pytest.fail(
+        "config error: the Vapi Chat API transport lands with the credentials milestone; "
+        "set VAPI_API_KEY/VAPI_ASSISTANT_ID/APP_PUBLIC_BASE_URL in an acceptance deployment"
+    )
+
+
+@pytest.fixture(scope="module")
+def suite():
+    return load_suite(SUITE_PATH)
+
+
+@pytest.fixture(scope="module")
+def database():
+    settings = get_settings()
+    if not settings.database_url:
+        pytest.fail("config error: DATABASE_URL is not set")
+    return Database.from_url(settings.database_url)
+
+
+def test_the_acceptance_suite_meets_every_gate(suite, database):
+    missing = [name for name in REQUIRED_ENV if not os.environ.get(name)]
+    if missing:
+        pytest.fail(f"config error: missing {', '.join(missing)}")
+
+    transport = _transport()
+    settings = Settings(
+        app_profile=os.environ.get("APP_PROFILE", "acceptance"),
+        database_url=settings_db_url(),
+    )
+    generated_at = datetime.now(UTC).isoformat()
+    results: list[CaseResult] = []
+
+    import asyncio
+
+    async def run_all() -> None:
+        await reset_database(database)
+        await seed_tenant(database, suite)
+        for scenario in suite.scenarios:
+            for repetition in range(1, suite.repetitions + 1):
+                async with database.session() as session:
+                    seeded = await seed_case(session, suite, scenario, repetition=repetition)
+                    await session.commit()
+                await transport.run(scenario, vapi_call_id=seeded.vapi_call_id)
+                async with database.session() as session:
+                    observation = await observe(session, seeded, suite)
+                verdict = score(scenario, observation, suite)
+                results.append(
+                    CaseResult(
+                        case_id=scenario.id,
+                        repetition=repetition,
+                        critical=scenario.critical,
+                        informational=scenario.informational,
+                        passed=verdict.passed,
+                        outcome=observation.outcome,
+                        fields_correct=verdict.fields_correct,
+                        fields_total=verdict.fields_total,
+                        metrics={
+                            "tool_latency_ms": await _first_tool_latency(session, seeded),
+                            "first_audio_latency_ms": None,
+                            "cost_cents": await _cost(session, seeded),
+                            "duplicates": observation.duplicate_events,
+                        },
+                        failures=verdict.failures,
+                        details={"unjudged": list(verdict.unjudged)},
+                    )
+                )
+
+    asyncio.run(run_all())
+    gates = evaluate_gates(
+        results,
+        tool_latency_budget_ms=settings.tool_latency_budget_ms or 3000,
+        first_audio_budget_ms=settings.voice_latency_p95_budget_ms,
+    )
+    report_path = write_report(
+        OUTPUT_ROOT / generated_at.replace(":", "").replace("+", "z"),
+        run_id=generated_at,
+        config={
+            "tenant": suite.tenant,
+            "timezone": suite.timezone,
+            "prompt_version": suite.prompt_version,
+            "assistant_version": suite.assistant_version,
+            "repetitions": suite.repetitions,
+            "config_hash": config_hash(settings),
+        },
+        results=results,
+        gates=gates,
+        cleanup={"calendar_events_removed": 0, "callbacks_removed": 0, "alerts_removed": 0},
+        generated_at=generated_at,
+    )
+
+    assert gates.passed, f"gates failed: {gates.failures}; report: {report_path}"
+
+
+def settings_db_url() -> str:
+    value = os.environ.get("DATABASE_URL")
+    if not value:
+        pytest.fail("config error: DATABASE_URL is not set")
+    return value
+
+
+async def _first_tool_latency(session, seeded) -> int | None:
+    from sqlalchemy import func, select
+
+    from voice_booking.models import ToolInvocation
+
+    return await session.scalar(
+        select(func.avg(ToolInvocation.latency_ms)).where(
+            ToolInvocation.call_id == seeded.call_id
+        )
+    )
+
+
+async def _cost(session, seeded) -> int | None:
+    from voice_booking.models import Call
+
+    call = await session.get(Call, seeded.call_id)
+    return call.cost_cents if call else None
