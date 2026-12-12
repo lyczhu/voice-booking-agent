@@ -4,19 +4,19 @@ Keys follow the contract's idempotency scheme, so a duplicate or out-of-order re
 create a second summary or a second CRM note.
 """
 
-import hashlib
 import uuid
 
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from voice_booking.idempotency import job_key
 from voice_booking.models import Call, PostCallJob
 
 CALL_SCOPED_JOB_TYPES = ("summary", "hubspot_note")
 
 
 def job_idempotency_key(call_id: uuid.UUID, job_type: str) -> str:
-    return hashlib.sha256(f"{call_id}|{job_type}".encode()).hexdigest()
+    return job_key(call_id, job_type)
 
 
 async def enqueue_call_jobs(session: AsyncSession, call: Call) -> None:
