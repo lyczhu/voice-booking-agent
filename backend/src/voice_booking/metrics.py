@@ -14,7 +14,6 @@ SECRET_MARKERS = ("key", "token", "secret", "password")
 
 
 def nearest_rank(values: Sequence[float] | Iterable[float], percentile: float) -> float | None:
-    """Percentile by nearest-rank: sort, then take index ``ceil(p * n) - 1``."""
     if not 0 < percentile < 100:
         raise ValueError("percentile must be between 0 and 100 (exclusive)")
     sample = sorted(values)

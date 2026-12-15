@@ -12,7 +12,7 @@ from sqlalchemy.engine import Connection
 from voice_booking.config import Settings
 from voice_booking.models import Tenant
 
-# Seed configuration of the single trade tenant the acceptance suite is written against.
+# Seed configuration of the default tenant; the acceptance suite books against exactly these hours.
 DEFAULT_BUSINESS_HOURS: dict[str, Any] = {
     "monday": [{"open": "09:00", "close": "17:00"}],
     "tuesday": [{"open": "09:00", "close": "17:00"}],

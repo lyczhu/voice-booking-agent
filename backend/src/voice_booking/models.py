@@ -1,4 +1,4 @@
-"""ORM models mirroring the contract schema column by column."""
+"""ORM models; the migrations must produce exactly these columns and constraints."""
 
 import uuid
 from datetime import datetime

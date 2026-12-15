@@ -1,7 +1,7 @@
 """Business-hours arithmetic and candidate slots.
 
 Every function here is pure: the clock, the tenant configuration and the busy intervals are
-passed in, so DST edges and gate expectations are reproducible without I/O.
+passed in, so DST edges are reproducible without I/O.
 """
 
 from collections.abc import Sequence
@@ -12,8 +12,7 @@ from zoneinfo import ZoneInfo
 
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
-# Day parts the assistant may ask for. The afternoon starts after the tenant's lunch break,
-# which is why the acceptance fixture expects 14:00 as the first afternoon slot.
+# Day parts the assistant may ask for; the afternoon starts after the tenant's lunch break.
 WINDOWS: dict[str, tuple[time, time]] = {
     "morning": (time(8), time(12)),
     "afternoon": (time(14), time(17)),
