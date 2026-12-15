@@ -1,7 +1,7 @@
 """HubSpot notes and Twilio SMS: two plain REST calls, no SDK, no retries of their own."""
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
@@ -53,11 +53,17 @@ class HttpNotifier:
             "POST",
             f"{HUBSPOT_API_URL}/crm/v3/objects/notes",
             headers=headers,
-            json={"properties": {"hs_note_body": body}},
+            json={
+                "properties": {
+                    "hs_note_body": body,
+                    # HubSpot rejects the note without it: "Some required properties were not set".
+                    "hs_timestamp": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                }
+            },
         )
         note_id = str(note["id"])
         await self._json(
-            "POST",
+            "PUT",
             f"{HUBSPOT_API_URL}/crm/v4/objects/notes/{note_id}/associations/default/contacts/{contact_id}",
             headers=headers,
             json={},

@@ -39,7 +39,7 @@ async def test_note_creates_a_contact_when_the_phone_is_unknown():
         note = router.post("/crm/v3/objects/notes").mock(
             return_value=httpx.Response(201, json={"id": "note-1"})
         )
-        link = router.post(
+        link = router.put(
             "/crm/v4/objects/notes/note-1/associations/default/contacts/contact-1"
         ).mock(return_value=httpx.Response(200, json={}))
 
@@ -48,6 +48,8 @@ async def test_note_creates_a_contact_when_the_phone_is_unknown():
     assert reference == "note-1"
     body = json.loads(note.calls[0].request.content)
     assert body["properties"]["hs_note_body"] == "Called about a leak"
+    # HubSpot rejects a note without a timestamp: "Some required properties were not set".
+    assert body["properties"]["hs_timestamp"].endswith("Z")
     assert link.call_count == 1
 
 
@@ -60,7 +62,7 @@ async def test_note_reuses_an_existing_contact():
         router.post("/crm/v3/objects/notes").mock(
             return_value=httpx.Response(201, json={"id": "note-2"})
         )
-        router.post("/crm/v4/objects/notes/note-2/associations/default/contacts/contact-9").mock(
+        router.put("/crm/v4/objects/notes/note-2/associations/default/contacts/contact-9").mock(
             return_value=httpx.Response(200, json={})
         )
 
