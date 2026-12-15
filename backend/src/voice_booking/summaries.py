@@ -51,32 +51,53 @@ SYSTEM_PROMPT = (
     "supports, keep the caller's own words for the next action, and never invent a service code."
 )
 
+JSON_OBJECT_INSTRUCTION = "Reply with one JSON object and nothing else, matching this schema: "
+
 
 class SummaryGenerator(Protocol):
     async def generate(self, transcript: str) -> dict[str, Any]: ...
 
 
 class OpenAISummaryGenerator:
-    def __init__(self, client: Any, model: str) -> None:
+    def __init__(self, client: Any, model: str, *, json_mode: str = "json_schema") -> None:
         self._client = client
         self._model = model
+        self._json_mode = json_mode
 
     @classmethod
     def from_settings(cls, settings: Any) -> OpenAISummaryGenerator:
         from openai import AsyncOpenAI
 
-        return cls(AsyncOpenAI(api_key=settings.openai_api_key), settings.summary_model or "")
+        options: dict[str, Any] = {"api_key": settings.llm_api_key}
+        if settings.llm_base_url:
+            options["base_url"] = settings.llm_base_url
+        return cls(
+            AsyncOpenAI(**options),
+            settings.summary_model or "",
+            json_mode=settings.summary_json_mode,
+        )
+
+    def _response_format(self) -> dict[str, Any]:
+        if self._json_mode == "json_object":
+            return {"type": "json_object"}
+        return {
+            "type": "json_schema",
+            "json_schema": {"name": "call_summary", "strict": True, "schema": SUMMARY_SCHEMA},
+        }
+
+    def _system_prompt(self) -> str:
+        # Without server-side enforcement the schema has to reach the model in the prompt.
+        if self._json_mode == "json_object":
+            return f"{SYSTEM_PROMPT} {JSON_OBJECT_INSTRUCTION}{json.dumps(SUMMARY_SCHEMA)}"
+        return SYSTEM_PROMPT
 
     async def generate(self, transcript: str) -> dict[str, Any]:
         completion = await self._client.chat.completions.create(
             model=self._model,
             temperature=0,
-            response_format={
-                "type": "json_schema",
-                "json_schema": {"name": "call_summary", "strict": True, "schema": SUMMARY_SCHEMA},
-            },
+            response_format=self._response_format(),
             messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": self._system_prompt()},
                 {"role": "user", "content": transcript},
             ],
         )

@@ -1,6 +1,6 @@
 """Durable post-call queue: the webhook only enqueues, the worker executes.
 
-Keys follow the contract's idempotency scheme, so a duplicate or out-of-order report cannot
+Keys are deterministic per call and job type, so a duplicate or out-of-order report cannot
 create a second summary or a second CRM note.
 """
 
@@ -22,7 +22,14 @@ from voice_booking.alerts import raise_alert
 from voice_booking.config import Settings
 from voice_booking.db import Database, DatabaseDep, SettingsDep
 from voice_booking.idempotency import job_key, sms_confirmation_key
-from voice_booking.models import Appointment, Call, NotificationDelivery, PostCallJob, Tenant
+from voice_booking.models import (
+    Appointment,
+    Call,
+    CallbackTask,
+    NotificationDelivery,
+    PostCallJob,
+    Tenant,
+)
 from voice_booking.notifications import HttpNotifier, Notifier, compose_note, compose_sms
 from voice_booking.observability import mask_phone
 from voice_booking.summaries import (
@@ -214,9 +221,11 @@ class OutboxWorker:
     async def _note(self, session: AsyncSession, call: Call, job: PostCallJob) -> str:
         appointment = await _latest_booked_appointment(session, call.id)
         summary = dict(call.summary or {})
-        phone = (appointment.customer_phone if appointment else None) or (
-            summary.get("fields") or {}
-        ).get("customer_phone")
+        phone = (
+            (appointment.customer_phone if appointment else None)
+            or (summary.get("fields") or {}).get("customer_phone")
+            or await _latest_callback_phone(session, call.id)
+        )
         if not phone:
             logger.warning("hubspot_note_skipped call_id=%s reason=no_phone", call.vapi_call_id)
             return "skipped"
@@ -335,6 +344,17 @@ async def _latest_booked_appointment(
     return await session.scalar(statement)
 
 
+async def _latest_callback_phone(session: AsyncSession, call_id: uuid.UUID) -> str | None:
+    """SIP calls carry no caller id, so a message left on the call is the only phone source."""
+    statement = (
+        select(CallbackTask.customer_phone)
+        .where(CallbackTask.call_id == call_id)
+        .order_by(CallbackTask.created_at.desc())
+        .limit(1)
+    )
+    return await session.scalar(statement)
+
+
 async def _record_delivery(
     session: AsyncSession,
     *,
@@ -373,8 +393,8 @@ async def _record_delivery(
 async def outbox_scope(
     settings: SettingsDep, database: DatabaseDep
 ) -> AsyncIterator[OutboxWorker | None]:
-    """Post-call work needs an OpenAI key; without one the worker stays off and webhooks still finalize."""
-    if database is None or not settings.openai_api_key:
+    """Post-call work needs an LLM key; without one the worker stays off and webhooks still finalize."""
+    if database is None or not settings.llm_api_key:
         yield None
         return
     worker = OutboxWorker(

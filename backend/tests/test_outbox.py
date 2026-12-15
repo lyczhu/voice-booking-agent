@@ -11,9 +11,11 @@ from voice_booking.db import Database
 from voice_booking.models import (
     Alert,
     Appointment,
+    CallbackTask,
     NotificationDelivery,
     PostCallJob,
 )
+from voice_booking.observability import mask_phone
 from voice_booking.outbox import OutboxWorker, enqueue_call_jobs, enqueue_sms_confirmation
 
 NOW = datetime(2026, 3, 9, 15, 0, tzinfo=UTC)
@@ -24,7 +26,7 @@ CALL_ID = "vapi-call-1"
 
 CONFIGURED = Settings(
     app_profile="local",
-    openai_api_key="openai-key",
+    llm_api_key="llm-key",
     summary_model="gpt-test",
     hubspot_token="hubspot-token",
     twilio_account_sid="AC123",
@@ -154,7 +156,7 @@ async def test_worker_runs_summary_then_note_then_sms(
     jobs = await _jobs(db_session)
     assert {job.status for job in jobs.values()} == {"succeeded"}
     await db_session.refresh(call)
-    assert call.summary["outcome"] == "closed"
+    assert call.summary["outcome"] == "booked"
     deliveries = await db_session.scalars(
         select(NotificationDelivery).order_by(NotificationDelivery.channel)
     )
@@ -238,6 +240,41 @@ async def test_note_failure_alerts_without_changing_the_outcome(
     assert alert.type == "outbox_failure"
 
 
+async def test_note_falls_back_to_the_callback_phone(
+    db_session, tenant_and_call, migrated_database
+):
+    tenant, call = tenant_and_call
+    call.outcome = "message_taken"
+    await enqueue_call_jobs(db_session, call)
+    jobs = await _jobs(db_session)
+    jobs["summary"].status = "succeeded"
+    db_session.add(
+        CallbackTask(
+            tenant_id=tenant.id,
+            call_id=call.id,
+            customer_name=NAME,
+            customer_phone=PHONE,
+            reason="Needs a diagnostic visit after hours.",
+            idempotency_key="callback-phone-test",
+        )
+    )
+    await db_session.commit()
+    # The worker writes through its own session, so the cached rows must be reloaded.
+    db_session.expire_all()
+    log = EventLog()
+    worker = _worker(migrated_database, CONFIGURED, StubGenerator(log), StubNotifier(log))
+
+    await worker.run_once(now_utc=NOW)
+
+    assert log == ["note"]
+    jobs = await _jobs(db_session)
+    assert jobs["hubspot_note"].status == "succeeded"
+    delivery = await db_session.scalar(
+        select(NotificationDelivery).where(NotificationDelivery.channel == "hubspot_note")
+    )
+    assert delivery.recipient_ref == mask_phone(PHONE)
+
+
 async def test_sms_is_skipped_without_a_booked_appointment(
     db_session, tenant_and_call, migrated_database
 ):
@@ -266,7 +303,7 @@ async def test_sms_is_skipped_when_twilio_is_unconfigured(
     log = EventLog()
     worker = _worker(
         migrated_database,
-        Settings(app_profile="local", openai_api_key="key", summary_model="gpt-test"),
+        Settings(app_profile="local", llm_api_key="key", summary_model="gpt-test"),
         StubGenerator(log),
         StubNotifier(log),
     )

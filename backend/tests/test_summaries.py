@@ -1,12 +1,14 @@
 """A summary is decoration: the call row already exists and its outcome is authoritative."""
 
+import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
 from voice_booking.models import Call
-from voice_booking.summaries import FALLBACK_NEXT_ACTION, generate_summary
+from voice_booking.summaries import FALLBACK_NEXT_ACTION, OpenAISummaryGenerator, generate_summary
 
 NOW = datetime(2026, 3, 9, 15, 0, tzinfo=UTC)
 TRANSCRIPT = [
@@ -102,3 +104,44 @@ async def test_a_missing_transcript_still_produces_a_summary(db_session, tenant_
     await generate_summary(db_session, call, generator, NOW)
 
     assert generator.transcripts == [""]
+
+
+class _StubCompletions:
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self.kwargs: dict = {}
+
+    async def create(self, **kwargs):
+        self.kwargs = kwargs
+        message = SimpleNamespace(content=self.content)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+def _client(content: str) -> tuple[SimpleNamespace, _StubCompletions]:
+    completions = _StubCompletions(content)
+    return SimpleNamespace(chat=SimpleNamespace(completions=completions)), completions
+
+
+async def test_json_schema_mode_asks_for_strict_structured_output():
+    client, completions = _client(json.dumps(VALID))
+    generator = OpenAISummaryGenerator(client, "gpt-test")
+
+    assert await generator.generate("user: hi") == VALID
+    response_format = completions.kwargs["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is True
+    assert completions.kwargs["messages"][0]["content"] == (
+        "Summarise a finished phone call for a home-services office. Use only what the transcript "
+        "supports, keep the caller's own words for the next action, and never invent a service code."
+    )
+
+
+async def test_json_object_mode_sends_the_schema_through_the_prompt():
+    client, completions = _client(json.dumps(VALID))
+    generator = OpenAISummaryGenerator(client, "compatible-model", json_mode="json_object")
+
+    assert await generator.generate("user: hi") == VALID
+    assert completions.kwargs["response_format"] == {"type": "json_object"}
+    system_prompt = completions.kwargs["messages"][0]["content"]
+    assert "matching this schema" in system_prompt
+    assert '"intent"' in system_prompt

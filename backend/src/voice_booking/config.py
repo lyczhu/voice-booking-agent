@@ -1,6 +1,6 @@
-"""Runtime configuration: only the contract-fixed defaults live here, everything else is
-mandatory from the environment, so a wrong profile fails at startup rather than at the first
-webhook.
+"""Runtime configuration. Only defaults that are safe for every deployment live here;
+everything else is mandatory from the environment, so a wrong profile fails at startup rather
+than at the first webhook.
 """
 
 from functools import lru_cache
@@ -50,8 +50,13 @@ class Settings(BaseSettings):
     tenant_booking_window_days: int | None = None
     tenant_slot_minutes: int | None = None
 
-    openai_api_key: str | None = None
+    llm_api_key: str | None = None
+    # Empty means the official endpoint; set it for an OpenAI-compatible provider.
+    llm_base_url: str = ""
     summary_model: str | None = None
+    # Compatible providers usually implement json_object but not OpenAI's strict json_schema;
+    # json_object relies on the local schema check instead.
+    summary_json_mode: Literal["json_schema", "json_object"] = "json_schema"
     hubspot_token: str | None = None
     twilio_account_sid: str | None = None
     twilio_auth_token: str | None = None
