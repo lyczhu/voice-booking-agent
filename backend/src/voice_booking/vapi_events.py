@@ -211,7 +211,7 @@ def converge_without_end_report(
     now_utc: datetime,
     grace_seconds: int = END_REPORT_GRACE_SECONDS,
 ) -> MissingEndReport | None:
-    """BR-072 decision for the worker: converge to the last trusted action, else closed."""
+    """Outcome when the end report never arrives: the last trusted action, else closed."""
     if finalization_status == "final" or ended_at is None:
         return None
     if now_utc - ended_at < timedelta(seconds=grace_seconds):
@@ -228,7 +228,8 @@ def _call_ref(raw_call: Any) -> CallRef | None:
         vapi_call_id=str(raw_call["id"]),
         from_number=_field(customer, "number"),
         to_number=_field(phone_number, "number"),
-        vapi_phone_number_id=_field(phone_number, "id"),
+        # SIP calls carry no phoneNumber object; the id appears only at the top level.
+        vapi_phone_number_id=_field(phone_number, "id") or _field(raw_call, "phoneNumberId"),
     )
 
 

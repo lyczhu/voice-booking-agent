@@ -1,5 +1,6 @@
 """Function tools: one HTTP 200 envelope, business failures in `result`, protocol ones in `error`."""
 
+import asyncio
 import json
 import time
 from collections.abc import Iterator
@@ -463,6 +464,25 @@ def test_an_oversized_body_is_rejected(client: TestClient):
     )
 
     assert response.status_code == 413
+
+
+def test_a_tool_deadline_returns_a_timeout_envelope(
+    client: TestClient, calendar, run_sql, monkeypatch
+):
+    """The tool deadline is a business failure, never a 500 from expired ORM state."""
+
+    async def hang(time_min, time_max):
+        await asyncio.sleep(30)
+        return []
+
+    calendar.list_busy = hang
+    monkeypatch.setattr("voice_booking.routes.tools.TOOL_TIMEOUT_SECONDS", 0.05)
+
+    response = _post(client, "check_availability", {"service": "diagnostic"})
+
+    assert response.status_code == 200
+    assert _payload(response) == {"status": "failed", "reason": "timeout"}
+    assert _count(run_sql, ToolInvocation) == 1
 
 
 def test_a_calendar_timeout_returns_a_business_failure(client: TestClient, calendar, run_sql):

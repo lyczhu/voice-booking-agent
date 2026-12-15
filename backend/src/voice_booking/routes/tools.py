@@ -177,7 +177,13 @@ async def _run_one(
     if arguments is None:
         return ToolCallOutcome(tool_call_id=tool_call.tool_call_id, error="invalid arguments")
 
-    replay = await _replay(session, tenant.id, tool_call.tool_call_id, expected_tool)
+    # A rollback below expires every ORM instance in the session, so identity has to be
+    # read once up front instead of after the except blocks.
+    tenant_id = tenant.id
+    call_id = call_row.id
+    vapi_call_id = call_row.vapi_call_id
+
+    replay = await _replay(session, tenant_id, tool_call.tool_call_id, expected_tool)
     if replay is not None:
         return ToolCallOutcome(tool_call_id=tool_call.tool_call_id, result=replay)
 
@@ -196,15 +202,15 @@ async def _run_one(
             "tool_crashed tool=%s tool_call_id=%s call_id=%s",
             expected_tool,
             tool_call.tool_call_id,
-            call_row.vapi_call_id,
+            vapi_call_id,
         )
         payload, ok, error_code = failed("internal_error"), False, "internal_error"
 
     latency_ms = round((time.perf_counter() - started) * 1000)
     stored = await _record(
         session,
-        tenant.id,
-        call_row.id,
+        tenant_id,
+        call_id,
         expected_tool,
         tool_call.tool_call_id,
         arguments,
@@ -216,7 +222,7 @@ async def _run_one(
     logger.info(
         "tool_call tool=%s call_id=%s tool_call_id=%s ok=%s reason=%s latency_ms=%s",
         expected_tool,
-        call_row.vapi_call_id,
+        vapi_call_id,
         tool_call.tool_call_id,
         ok,
         error_code,
@@ -482,8 +488,13 @@ async def _replay(
 
 
 async def _resolve_tenant(session: AsyncSession, call_ref: CallRef) -> Tenant | None:
-    if not call_ref.vapi_phone_number_id or not call_ref.to_number:
+    if not call_ref.vapi_phone_number_id:
         return None
+    if not call_ref.to_number:
+        # SIP numbers carry a sipUri but no E.164, so the Vapi-issued id is the only identifier.
+        return await session.scalar(
+            select(Tenant).where(Tenant.vapi_phone_number_id == call_ref.vapi_phone_number_id)
+        )
     if not PHONE_PATTERN.fullmatch(call_ref.to_number):
         return None
     return await session.scalar(
