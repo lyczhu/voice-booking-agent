@@ -21,7 +21,7 @@ from voice_booking.alerts import raise_alert
 from voice_booking.availability import AvailabilityConfig, BusyEvent, generate_slots
 from voice_booking.calendar_adapter import CalendarAdapter, CalendarError, CalendarEvent
 from voice_booking.idempotency import appointment_key, booking_fallback_key, reschedule_key
-from voice_booking.models import Appointment, CallbackTask, Tenant
+from voice_booking.models import Appointment, Call, CallbackTask, Tenant
 from voice_booking.outbox import enqueue_sms_confirmation
 
 CALENDAR_UNAVAILABLE = "calendar_unavailable"
@@ -135,6 +135,7 @@ async def book_appointment(
             reason=NEEDS_RECONCILIATION,
         )
 
+    await _set_call_outcome(session, call_id, "booked")
     await enqueue_sms_confirmation(
         session, tenant_id=tenant_id, call_id=call_id, appointment_id=appointment_id
     )
@@ -243,6 +244,7 @@ async def reschedule_appointment(
             reason=NEEDS_RECONCILIATION,
         )
 
+    await _set_call_outcome(session, call_id, "rescheduled")
     await enqueue_sms_confirmation(
         session, tenant_id=tenant_id, call_id=call_id, appointment_id=new_id
     )
@@ -306,12 +308,19 @@ async def cancel_appointment(
         await _park(session, tenant_id, call_id, appointment_id)
         return AppointmentResult("failed", appointment_id, reason=NEEDS_RECONCILIATION)
 
+    await _set_call_outcome(session, call_id, "closed")
+    await _commit(session)
+
     return AppointmentResult(
         "cancelled",
         appointment_id,
         calendar_event_id=event_id,
         calendar_event_key=event_key,
     )
+
+
+async def _set_call_outcome(session: AsyncSession, call_id: uuid.UUID, outcome: str) -> None:
+    await session.execute(update(Call).where(Call.id == call_id).values(outcome=outcome))
 
 
 async def _confirm(

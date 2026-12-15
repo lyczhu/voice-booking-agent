@@ -149,6 +149,16 @@ async def test_booking_reserves_then_books_with_the_event_id_written_back(db_ses
     assert [event.key for event in calendar.events] == [row["calendar_event_key"]]
 
 
+async def test_booking_records_the_call_outcome_as_booked(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    calendar = FakeCalendarAdapter()
+
+    result = await _book(db_session, calendar, tenant, call)
+
+    assert result.status == "booked"
+    assert await db_session.scalar(text("select outcome from call")) == "booked"
+
+
 async def test_calendar_is_called_while_the_row_is_calendar_creating(db_session):
     tenant, call = await _tenant_and_call(db_session)
     observed: list[str] = []
@@ -321,6 +331,17 @@ async def test_reschedule_moves_the_same_event_and_cancels_the_original(db_sessi
     assert new_row["calendar_event_id"] == first.calendar_event_id
 
 
+async def test_reschedule_records_the_call_outcome_as_rescheduled(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    calendar = FakeCalendarAdapter()
+    first = await _book(db_session, calendar, tenant, call)
+
+    moved = await _reschedule(db_session, calendar, tenant, call, first.appointment_id)
+
+    assert moved.status == "rescheduled"
+    assert await db_session.scalar(text("select outcome from call")) == "rescheduled"
+
+
 async def test_reschedule_name_mismatch_returns_verification_failed(db_session):
     tenant, call = await _tenant_and_call(db_session)
     calendar = FakeCalendarAdapter()
@@ -406,6 +427,17 @@ async def test_cancel_requires_both_sides_and_returns_cancelled(db_session):
     assert result.status == "cancelled"
     assert (await _appointment(db_session, first.appointment_id))["status"] == "cancelled"
     assert calendar.events == []
+
+
+async def test_cancel_records_the_call_outcome_as_closed(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    calendar = FakeCalendarAdapter()
+    first = await _book(db_session, calendar, tenant, call)
+
+    result = await _cancel(db_session, calendar, tenant, call, first.appointment_id)
+
+    assert result.status == "cancelled"
+    assert await db_session.scalar(text("select outcome from call")) == "closed"
 
 
 async def test_cancel_calendar_failure_keeps_the_appointment_booked(db_session):
