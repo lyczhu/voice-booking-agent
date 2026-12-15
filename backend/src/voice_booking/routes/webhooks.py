@@ -22,7 +22,7 @@ from voice_booking.db import Database, DatabaseDep
 from voice_booking.models import Call, Tenant, TransferAttempt, WebhookEvent
 from voice_booking.observability import record_request_latency
 from voice_booking.outbox import enqueue_call_jobs
-from voice_booking.security import MAX_BODY_BYTES, authenticate
+from voice_booking.security import WEBHOOK_MAX_BODY_BYTES, authenticate
 from voice_booking.vapi_events import (
     CLOSED_OUTCOME,
     CallRef,
@@ -52,7 +52,7 @@ async def receive(request: Request, settings: SettingsDep, database: DatabaseDep
 
 async def _handle(request: Request, settings: Settings, database: Database | None) -> Response:
     raw_body = await request.body()
-    if len(raw_body) > MAX_BODY_BYTES:
+    if len(raw_body) > WEBHOOK_MAX_BODY_BYTES:
         return JSONResponse({"error": "request_too_large"}, status_code=413)
 
     rejected = authenticate(raw_body, request.headers, settings)
@@ -135,13 +135,18 @@ async def _mark_event(
 
 
 async def _resolve_tenant(session: AsyncSession, call: CallRef) -> Tenant | None:
-    if not call.vapi_phone_number_id or not call.to_number:
+    if not call.vapi_phone_number_id:
         return None
-    return await session.scalar(
-        select(Tenant).where(
-            Tenant.vapi_phone_number_id == call.vapi_phone_number_id,
-            Tenant.phone_number_e164 == call.to_number,
+    if call.to_number:
+        return await session.scalar(
+            select(Tenant).where(
+                Tenant.vapi_phone_number_id == call.vapi_phone_number_id,
+                Tenant.phone_number_e164 == call.to_number,
+            )
         )
+    # SIP numbers carry a sipUri but no E.164, so the Vapi-issued id is the only identifier.
+    return await session.scalar(
+        select(Tenant).where(Tenant.vapi_phone_number_id == call.vapi_phone_number_id)
     )
 
 

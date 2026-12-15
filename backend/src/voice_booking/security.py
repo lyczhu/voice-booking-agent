@@ -16,6 +16,8 @@ SIGNATURE_HEADER = "x-signature"
 TIMESTAMP_HEADER = "x-timestamp"
 REPLAY_WINDOW_SECONDS = 300
 MAX_BODY_BYTES = 64 * 1024
+# An end-of-call report carries the transcript and the full artifact, so it dwarfs a tool call.
+WEBHOOK_MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
 class WebhookSignatureError(Exception):

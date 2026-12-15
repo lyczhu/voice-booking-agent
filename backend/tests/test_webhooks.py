@@ -243,6 +243,18 @@ def test_end_report_finalises_the_call_and_enqueues_one_job_set(client: TestClie
     assert jobs == [{"job_type": "hubspot_note", "count": 1}, {"job_type": "summary", "count": 1}]
 
 
+def test_a_large_end_report_is_accepted(client: TestClient, database: str):
+    """A real report carries the transcript and artifact, far larger than a tool request."""
+    transcript = "caller: hello\n" * 8000
+
+    response = _post(client, _report(artifact={"transcript": transcript, "transfers": []}))
+
+    assert response.status_code == 200
+    calls = _rows(database, "select finalization_status from call")
+    assert calls[0]["finalization_status"] == "final"
+    assert _count(database, "post_call_job") == 2
+
+
 @pytest.mark.parametrize("order", ["ended_first", "report_first"])
 def test_ended_status_and_report_merge_in_either_order(client: TestClient, database: str, order: str):
     if order == "ended_first":
