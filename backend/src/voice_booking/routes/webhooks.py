@@ -205,6 +205,7 @@ async def _apply_report(
         return
 
     call.raw_report_event_id = event_id
+    call.started_at = event.started_at or call.started_at
     call.ended_at = event.ended_at or call.ended_at
     call.ended_reason = event.ended_reason or call.ended_reason
     call.duration_sec = event.duration_sec

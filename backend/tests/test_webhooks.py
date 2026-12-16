@@ -243,6 +243,14 @@ def test_end_report_finalises_the_call_and_enqueues_one_job_set(client: TestClie
     assert jobs == [{"job_type": "hubspot_note", "count": 1}, {"job_type": "summary", "count": 1}]
 
 
+def test_end_report_records_the_call_start_time(client: TestClient, database: str):
+    """SIP calls may never send a status-update, so the report is the only start time."""
+    assert _post(client, _report()).status_code == 200
+
+    calls = _rows(database, "select started_at from call")
+    assert calls[0]["started_at"] is not None
+
+
 def test_a_large_end_report_is_accepted(client: TestClient, database: str):
     """A real report carries the transcript and artifact, far larger than a tool request."""
     transcript = "caller: hello\n" * 8000
