@@ -30,7 +30,7 @@ from voice_booking.booking import (
 )
 from voice_booking.calendar_adapter import CalendarAdapter, CalendarDep, CalendarError
 from voice_booking.callbacks import record_callback
-from voice_booking.config import Settings
+from voice_booking.config import TOOL_DEADLINE_MS, Settings
 from voice_booking.db import Database, DatabaseDep, SettingsDep
 from voice_booking.models import Call, Tenant, ToolInvocation
 from voice_booking.observability import mask_phone
@@ -61,7 +61,7 @@ router = APIRouter()
 logger = logging.getLogger("voice_booking.tools")
 ADAPTER = VapiEventAdapter()
 
-TOOL_TIMEOUT_SECONDS = 4.5
+TOOL_TIMEOUT_SECONDS = TOOL_DEADLINE_MS / 1000
 TOOL_RATE_LIMIT = 60
 TOOL_RATE_WINDOW_SECONDS = 10.0
 PHONE_PATTERN = re.compile(r"\+[1-9]\d{7,14}")

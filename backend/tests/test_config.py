@@ -92,6 +92,11 @@ def test_calendar_limits_follow_contract_defaults():
     assert settings.calendar_max_attempts == 3
 
 
+def test_calendar_budget_must_fit_inside_the_tool_deadline():
+    with pytest.raises(ValidationError):
+        Settings(calendar_total_timeout_ms=4500)
+
+
 def test_settings_are_read_from_process_environment(monkeypatch):
     monkeypatch.setenv("APP_PROFILE", "acceptance")
     monkeypatch.setenv("VAPI_HMAC_SECRET", "from-env")

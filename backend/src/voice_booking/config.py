@@ -19,6 +19,10 @@ REQUIRED_OUTSIDE_LOCAL = (
     "dashboard_operator_token",
 )
 
+# Vapi waits 5 s for a Function tool. The route stops 0.5 s earlier so a failed call still has
+# time to serialise a result envelope; calendar operations must fit inside the same deadline.
+TOOL_DEADLINE_MS = 4500
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=None, extra="ignore")
@@ -77,6 +81,16 @@ class Settings(BaseSettings):
         if self.vapi_verify_signature is not None:
             return self.vapi_verify_signature
         return self.app_profile != "local"
+
+    @model_validator(mode="after")
+    def _calendar_budget_fits_the_tool_deadline(self) -> Settings:
+        if self.calendar_total_timeout_ms >= TOOL_DEADLINE_MS:
+            raise ValueError(
+                f"CALENDAR_TOTAL_TIMEOUT_MS={self.calendar_total_timeout_ms} must stay below "
+                f"the tool deadline ({TOOL_DEADLINE_MS} ms); a calendar retry that outlives the "
+                "tool response can never be used"
+            )
+        return self
 
     @model_validator(mode="after")
     def _require_credentials_outside_local(self) -> Settings:
