@@ -145,3 +145,30 @@ async def test_json_object_mode_sends_the_schema_through_the_prompt():
     system_prompt = completions.kwargs["messages"][0]["content"]
     assert "matching this schema" in system_prompt
     assert '"intent"' in system_prompt
+
+
+async def test_thinking_is_disabled_only_when_configured():
+    client, completions = _client(json.dumps(VALID))
+    generator = OpenAISummaryGenerator(client, "qwen4-max", enable_thinking=False)
+
+    await generator.generate("user: hi")
+
+    assert completions.kwargs["extra_body"] == {"enable_thinking": False}
+
+
+async def test_thinking_flag_is_omitted_by_default():
+    client, completions = _client(json.dumps(VALID))
+    generator = OpenAISummaryGenerator(client, "gpt-test")
+
+    await generator.generate("user: hi")
+
+    assert "extra_body" not in completions.kwargs
+
+
+async def test_a_thinking_budget_caps_reasoning_without_disabling_it():
+    client, completions = _client(json.dumps(VALID))
+    generator = OpenAISummaryGenerator(client, "qwen4-max", thinking_budget=64)
+
+    await generator.generate("user: hi")
+
+    assert completions.kwargs["extra_body"] == {"enable_thinking": True, "thinking_budget": 64}

@@ -92,6 +92,11 @@ def test_calendar_limits_follow_contract_defaults():
     assert settings.calendar_max_attempts == 3
 
 
+def test_blank_thinking_flag_keeps_the_provider_default():
+    assert Settings(summary_enable_thinking="").summary_enable_thinking is None
+    assert Settings(summary_thinking_budget="").summary_thinking_budget is None
+
+
 def test_calendar_budget_must_fit_inside_the_tool_deadline():
     with pytest.raises(ValidationError):
         Settings(calendar_total_timeout_ms=4500)

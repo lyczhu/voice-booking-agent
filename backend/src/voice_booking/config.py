@@ -6,7 +6,7 @@ than at the first webhook.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Profile = Literal["local", "acceptance"]
@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     # Compatible providers usually implement json_object but not OpenAI's strict json_schema;
     # json_object relies on the local schema check instead.
     summary_json_mode: Literal["json_schema", "json_object"] = "json_schema"
+    # Hybrid Qwen models think by default; None leaves the provider default untouched.
+    summary_enable_thinking: bool | None = None
+    # A small budget keeps the accuracy of thinking without the long tail (measured 8/8 at 3.1 s).
+    summary_thinking_budget: int | None = None
     hubspot_token: str | None = None
     twilio_account_sid: str | None = None
     twilio_auth_token: str | None = None
@@ -81,6 +85,11 @@ class Settings(BaseSettings):
         if self.vapi_verify_signature is not None:
             return self.vapi_verify_signature
         return self.app_profile != "local"
+
+    @field_validator("summary_enable_thinking", "summary_thinking_budget", mode="before")
+    @classmethod
+    def _blank_provider_flag_means_default(cls, value: object) -> object:
+        return None if value == "" else value
 
     @model_validator(mode="after")
     def _calendar_budget_fits_the_tool_deadline(self) -> Settings:

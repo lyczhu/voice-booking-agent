@@ -59,10 +59,20 @@ class SummaryGenerator(Protocol):
 
 
 class OpenAISummaryGenerator:
-    def __init__(self, client: Any, model: str, *, json_mode: str = "json_schema") -> None:
+    def __init__(
+        self,
+        client: Any,
+        model: str,
+        *,
+        json_mode: str = "json_schema",
+        enable_thinking: bool | None = None,
+        thinking_budget: int | None = None,
+    ) -> None:
         self._client = client
         self._model = model
         self._json_mode = json_mode
+        self._enable_thinking = enable_thinking
+        self._thinking_budget = thinking_budget
 
     @classmethod
     def from_settings(cls, settings: Any) -> OpenAISummaryGenerator:
@@ -75,6 +85,8 @@ class OpenAISummaryGenerator:
             AsyncOpenAI(**options),
             settings.summary_model or "",
             json_mode=settings.summary_json_mode,
+            enable_thinking=settings.summary_enable_thinking,
+            thinking_budget=settings.summary_thinking_budget,
         )
 
     def _response_format(self) -> dict[str, Any]:
@@ -92,6 +104,15 @@ class OpenAISummaryGenerator:
         return SYSTEM_PROMPT
 
     async def generate(self, transcript: str) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        if self._thinking_budget is not None:
+            options["extra_body"] = {
+                "enable_thinking": True,
+                "thinking_budget": self._thinking_budget,
+            }
+        elif self._enable_thinking is not None:
+            # Bailian reads this non-standard flag from the body, not from a model parameter.
+            options["extra_body"] = {"enable_thinking": self._enable_thinking}
         completion = await self._client.chat.completions.create(
             model=self._model,
             temperature=0,
@@ -100,6 +121,7 @@ class OpenAISummaryGenerator:
                 {"role": "system", "content": self._system_prompt()},
                 {"role": "user", "content": transcript},
             ],
+            **options,
         )
         return json.loads(completion.choices[0].message.content)
 
