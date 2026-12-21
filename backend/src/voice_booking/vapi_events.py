@@ -5,7 +5,7 @@ them.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -35,6 +35,8 @@ class CallRef:
     from_number: str | None
     to_number: str | None
     vapi_phone_number_id: str | None
+    # Chat and web calls carry no phone number, so they name the tenant through assistant metadata.
+    tenant_slug: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,7 @@ class EndOfCallReport:
     latency_source: str | None
     transfers: tuple[TransferEvidence, ...]
     raw: dict[str, Any]
+    occurred_at: datetime | None = None
     event_type: str = "end-of-call-report"
 
 
@@ -122,7 +125,7 @@ class VapiEventAdapter:
 
         event_type = message.get("type")
         raw_call = message.get("call")
-        call = _call_ref(raw_call)
+        call = _with_slug(_call_ref(raw_call), message)
 
         if event_type == "status-update":
             if call is None:
@@ -159,6 +162,7 @@ class VapiEventAdapter:
                 latency_source=latency_source,
                 transfers=_transfers(artifact.get("transfers")),
                 raw=payload,
+                occurred_at=_parse_epoch_ms(message.get("timestamp")),
             )
 
         return UnknownEvent(event_type)
@@ -186,7 +190,7 @@ class VapiEventAdapter:
                 )
             )
 
-        call = _call_ref(message.get("call"))
+        call = _with_slug(_call_ref(message.get("call")), message)
         if call is None:
             return None
         return ToolCallsEnvelope(calls=tuple(calls), call=call)
@@ -224,13 +228,30 @@ def _call_ref(raw_call: Any) -> CallRef | None:
         return None
     phone_number = raw_call.get("phoneNumber")
     customer = raw_call.get("customer")
+    metadata = raw_call.get("metadata") if isinstance(raw_call.get("metadata"), dict) else {}
     return CallRef(
         vapi_call_id=str(raw_call["id"]),
         from_number=_field(customer, "number"),
         to_number=_field(phone_number, "number"),
         # SIP calls carry no phoneNumber object; the id appears only at the top level.
         vapi_phone_number_id=_field(phone_number, "id") or _field(raw_call, "phoneNumberId"),
+        tenant_slug=_metadata_slug(metadata),
     )
+
+
+def _with_slug(call: CallRef | None, message: dict[str, Any]) -> CallRef | None:
+    """Fall back to the assistant overrides when the call object carries no tenant."""
+    if call is None or call.tenant_slug:
+        return call
+    overrides = message.get("assistantOverrides")
+    metadata = overrides.get("metadata") if isinstance(overrides, dict) else None
+    slug = _metadata_slug(metadata if isinstance(metadata, dict) else {})
+    return replace(call, tenant_slug=slug) if slug else call
+
+
+def _metadata_slug(metadata: dict[str, Any]) -> str | None:
+    slug = metadata.get("tenant_slug")
+    return str(slug) if slug else None
 
 
 def _field(container: Any, name: str) -> Any:

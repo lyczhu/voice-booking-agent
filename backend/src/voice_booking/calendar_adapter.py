@@ -5,10 +5,11 @@ and the database commit can be repaired by looking the event up instead of creat
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Protocol
 
 import httpx
@@ -20,6 +21,7 @@ from voice_booking.availability import BusyEvent
 from voice_booking.config import Settings, get_settings
 
 CALENDAR_API_URL = "https://www.googleapis.com/calendar/v3"
+logger = logging.getLogger("voice_booking.calendar")
 CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 CALENDAR_EVENT_KEY_PROPERTY = "calendar_event_key"
 BACKOFF_MS = 150
@@ -136,6 +138,29 @@ class GoogleCalendarAdapter:
         return cls(
             calendar_id, credentials=credentials, deadline_ms=deadline_ms, attempts=attempts
         )
+
+    async def warm_up(self) -> None:
+        """Prime the OAuth token, DNS and TLS before the first caller needs them."""
+
+        async def prime() -> None:
+            headers = await self._headers()
+            now = datetime.now(UTC)
+            await self._http.get(
+                self._events_url,
+                headers=headers,
+                params={
+                    "timeMin": _rfc3339(now),
+                    "timeMax": _rfc3339(now + timedelta(days=1)),
+                    "maxResults": 1,
+                    "singleEvents": True,
+                },
+                timeout=15.0,
+            )
+
+        try:
+            await asyncio.wait_for(prime(), timeout=15)
+        except Exception:
+            logger.warning("calendar_warmup_failed", exc_info=True)
 
     async def list_busy(self, time_min: datetime, time_max: datetime) -> Sequence[BusyEvent]:
         payload = await self._request(
@@ -426,6 +451,9 @@ def build_calendar_adapter(settings: Settings) -> CalendarAdapter:
 
 async def calendar_scope(settings: SettingsDep) -> AsyncIterator[CalendarAdapter]:
     adapter = build_calendar_adapter(settings)
+    warm_up = getattr(adapter, "warm_up", None)
+    if warm_up is not None:
+        await warm_up()
     try:
         yield adapter
     finally:

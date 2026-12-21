@@ -27,7 +27,7 @@
   "server": {
     "url": "{{APP_PUBLIC_BASE_URL}}/tools/check-availability",
     "credentialId": "{{VAPI_SERVER_CREDENTIAL_ID}}",
-    "timeoutSeconds": 5
+    "timeoutSeconds": 8
   },
   "messages": [
     {

@@ -11,9 +11,10 @@ from pathlib import Path
 import pytest
 
 from tests.evals.fixtures import reset_database, seed_case, seed_tenant
-from tests.evals.loader import load_suite
+from tests.evals.loader import Suite, load_suite
 from tests.evals.report import CaseResult, evaluate_gates, write_report
 from tests.evals.runner import ChatTransport, observe, score
+from tests.evals.transport import VapiChatTransport
 from voice_booking.config import Settings, get_settings
 from voice_booking.db import Database
 from voice_booking.metrics import config_hash
@@ -26,10 +27,15 @@ OUTPUT_ROOT = Path(os.environ.get("EVAL_OUTPUT_DIR") or REPO_ROOT / "evals" / "o
 REQUIRED_ENV = ("VAPI_API_KEY", "VAPI_ASSISTANT_ID", "APP_PUBLIC_BASE_URL", "DATABASE_URL")
 
 
-def _transport() -> ChatTransport:
-    pytest.fail(
-        "config error: the Vapi Chat API transport lands with the credentials milestone; "
-        "set VAPI_API_KEY/VAPI_ASSISTANT_ID/APP_PUBLIC_BASE_URL in an acceptance deployment"
+def _transport(suite: Suite, database: Database) -> ChatTransport:
+    missing = [name for name in REQUIRED_ENV if not os.environ.get(name)]
+    if missing:
+        pytest.fail(f"config error: missing {', '.join(missing)}")
+    return VapiChatTransport(
+        database,
+        api_key=os.environ["VAPI_API_KEY"],
+        assistant_id=os.environ["VAPI_ASSISTANT_ID"],
+        tenant_slug=suite.tenant,
     )
 
 
@@ -51,7 +57,7 @@ def test_the_acceptance_suite_meets_every_gate(suite, database):
     if missing:
         pytest.fail(f"config error: missing {', '.join(missing)}")
 
-    transport = _transport()
+    transport = _transport(suite, database)
     settings = Settings(
         app_profile=os.environ.get("APP_PROFILE", "acceptance"),
         database_url=settings_db_url(),
@@ -62,10 +68,12 @@ def test_the_acceptance_suite_meets_every_gate(suite, database):
     import asyncio
 
     async def run_all() -> None:
-        await reset_database(database)
-        await seed_tenant(database, suite)
         for scenario in suite.scenarios:
             for repetition in range(1, suite.repetitions + 1):
+                # One scenario per database: a slot booked by another scenario would otherwise
+                # collide on the tenant-wide active-slot index.
+                await reset_database(database)
+                await seed_tenant(database, suite)
                 async with database.session() as session:
                     seeded = await seed_case(session, suite, scenario, repetition=repetition)
                     await session.commit()

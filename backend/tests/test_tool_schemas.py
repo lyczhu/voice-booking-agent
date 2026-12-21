@@ -67,7 +67,7 @@ def test_prompt_server_block_is_fixed(name: str):
     server = _prompt(name)["server"]
 
     assert server["url"] == "{{APP_PUBLIC_BASE_URL}}" + TOOLS[name][0]
-    assert server["timeoutSeconds"] == 5
+    assert server["timeoutSeconds"] == 8
     assert server["credentialId"] == "{{VAPI_SERVER_CREDENTIAL_ID}}"
 
 

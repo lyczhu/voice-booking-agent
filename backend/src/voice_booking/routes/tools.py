@@ -8,7 +8,6 @@ or unparseable request fails the HTTP exchange.
 import asyncio
 import json
 import logging
-import re
 import time
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -48,7 +47,8 @@ from voice_booking.schemas import (
     business_reason,
     failed,
 )
-from voice_booking.security import MAX_BODY_BYTES, authenticate
+from voice_booking.security import TOOL_MAX_BODY_BYTES, authenticate
+from voice_booking.tenancy import resolve_tenant
 from voice_booking.vapi_events import (
     CallRef,
     ToolCallCommand,
@@ -64,7 +64,6 @@ ADAPTER = VapiEventAdapter()
 TOOL_TIMEOUT_SECONDS = TOOL_DEADLINE_MS / 1000
 TOOL_RATE_LIMIT = 60
 TOOL_RATE_WINDOW_SECONDS = 10.0
-PHONE_PATTERN = re.compile(r"\+[1-9]\d{7,14}")
 INVALID_APPOINTMENT_ID = object()
 
 ToolResult = tuple[dict[str, Any], bool, str | None]
@@ -113,7 +112,12 @@ async def _handle(
     calendar: CalendarAdapter,
 ) -> Response:
     raw_body = await request.body()
-    if len(raw_body) > MAX_BODY_BYTES:
+    if len(raw_body) > TOOL_MAX_BODY_BYTES:
+        logger.warning(
+            "tool_rejected tool=%s reason=request_too_large bytes=%s",
+            expected_tool,
+            len(raw_body),
+        )
         return JSONResponse({"error": "request_too_large"}, status_code=413)
 
     rejected = authenticate(raw_body, request.headers, settings)
@@ -135,7 +139,7 @@ async def _handle(
         return JSONResponse({"error": "database_unavailable"}, status_code=503)
 
     async with database.session() as session:
-        tenant = await _resolve_tenant(session, call_ref)
+        tenant = await resolve_tenant(session, call_ref)
         if tenant is None:
             logger.warning(
                 "unknown_tenant phone_id=%s number=%s",
@@ -483,24 +487,6 @@ async def _replay(
             ToolInvocation.tenant_id == tenant_id,
             ToolInvocation.tool_call_id == tool_call_id,
             ToolInvocation.tool_name == tool_name,
-        )
-    )
-
-
-async def _resolve_tenant(session: AsyncSession, call_ref: CallRef) -> Tenant | None:
-    if not call_ref.vapi_phone_number_id:
-        return None
-    if not call_ref.to_number:
-        # SIP numbers carry a sipUri but no E.164, so the Vapi-issued id is the only identifier.
-        return await session.scalar(
-            select(Tenant).where(Tenant.vapi_phone_number_id == call_ref.vapi_phone_number_id)
-        )
-    if not PHONE_PATTERN.fullmatch(call_ref.to_number):
-        return None
-    return await session.scalar(
-        select(Tenant).where(
-            Tenant.vapi_phone_number_id == call_ref.vapi_phone_number_id,
-            Tenant.phone_number_e164 == call_ref.to_number,
         )
     )
 

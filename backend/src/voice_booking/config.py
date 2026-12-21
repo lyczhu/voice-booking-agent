@@ -19,9 +19,9 @@ REQUIRED_OUTSIDE_LOCAL = (
     "dashboard_operator_token",
 )
 
-# Vapi waits 5 s for a Function tool. The route stops 0.5 s earlier so a failed call still has
+# Vapi waits 8 s for a Function tool. The route stops 0.5 s earlier so a failed call still has
 # time to serialise a result envelope; calendar operations must fit inside the same deadline.
-TOOL_DEADLINE_MS = 4500
+TOOL_DEADLINE_MS = 7500
 
 
 class Settings(BaseSettings):

@@ -8,7 +8,7 @@ import hashlib
 import json
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -23,9 +23,9 @@ from voice_booking.models import Call, Tenant, TransferAttempt, WebhookEvent
 from voice_booking.observability import record_request_latency
 from voice_booking.outbox import enqueue_call_jobs
 from voice_booking.security import WEBHOOK_MAX_BODY_BYTES, authenticate
+from voice_booking.tenancy import resolve_tenant
 from voice_booking.vapi_events import (
     CLOSED_OUTCOME,
-    CallRef,
     CallStarted,
     EndOfCallReport,
     StatusUpdate,
@@ -90,7 +90,7 @@ async def _persist(
     event: CallStarted | StatusUpdate | EndOfCallReport,
 ) -> bool:
     payload_hash = hashlib.sha256(raw_body).hexdigest()
-    tenant = await _resolve_tenant(session, event.call)
+    tenant = await resolve_tenant(session, event.call)
     insert_event = (
         insert(WebhookEvent.__table__)
         .values(
@@ -131,22 +131,6 @@ async def _mark_event(
         values["processed_at"] = func.now()
     await session.execute(
         update(WebhookEvent.__table__).where(WebhookEvent.__table__.c.id == event_id).values(**values)
-    )
-
-
-async def _resolve_tenant(session: AsyncSession, call: CallRef) -> Tenant | None:
-    if not call.vapi_phone_number_id:
-        return None
-    if call.to_number:
-        return await session.scalar(
-            select(Tenant).where(
-                Tenant.vapi_phone_number_id == call.vapi_phone_number_id,
-                Tenant.phone_number_e164 == call.to_number,
-            )
-        )
-    # SIP numbers carry a sipUri but no E.164, so the Vapi-issued id is the only identifier.
-    return await session.scalar(
-        select(Tenant).where(Tenant.vapi_phone_number_id == call.vapi_phone_number_id)
     )
 
 
@@ -206,7 +190,7 @@ async def _apply_report(
 
     call.raw_report_event_id = event_id
     call.started_at = event.started_at or call.started_at
-    call.ended_at = event.ended_at or call.ended_at
+    call.ended_at = event.ended_at or call.ended_at or event.occurred_at
     call.ended_reason = event.ended_reason or call.ended_reason
     call.duration_sec = event.duration_sec
     call.transcript = event.transcript
@@ -216,6 +200,9 @@ async def _apply_report(
     call.cost_source = "vapi_report" if event.cost_cents is not None else "missing"
     call.first_audio_latency_ms = event.first_audio_latency_ms
     call.latency_source = event.latency_source
+
+    if call.started_at is None and call.ended_at is not None and call.duration_sec:
+        call.started_at = call.ended_at - timedelta(seconds=call.duration_sec)
 
     await _apply_transfers(session, call, event)
 

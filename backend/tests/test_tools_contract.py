@@ -425,6 +425,30 @@ def test_a_signed_request_is_accepted(signed_client: TestClient):
     assert _payload(response)["status"] == "ok"
 
 
+def test_a_chat_envelope_resolves_the_tenant_from_metadata(client: TestClient, run_sql):
+    """Chat and web calls carry no phone number, so the assistant metadata names the tenant."""
+    body = {
+        "message": {
+            "type": "tool-calls",
+            "toolCallList": [
+                {
+                    "id": "tc-chat",
+                    "type": "function",
+                    "function": {"name": "check_availability", "arguments": {"service": "diagnostic"}},
+                }
+            ],
+            "assistantOverrides": {"metadata": {"tenant_slug": "hvac"}},
+            "call": {"id": "chat-call-1", "customer": {"number": "+12025550101"}},
+        }
+    }
+
+    response = client.post(PATHS["check_availability"], json=body)
+
+    assert response.status_code == 200
+    assert _payload(response)["status"] == "ok"
+    assert _count(run_sql, Call) == 1
+
+
 def test_unknown_tenant_has_no_side_effects(client: TestClient, run_sql):
     response = _post(
         client,
@@ -456,8 +480,23 @@ def test_rate_limit_rejects_the_second_call(client: TestClient, run_sql):
     assert second.status_code == 429
 
 
+def test_a_long_transcript_envelope_is_accepted(client: TestClient):
+    """Vapi sends the call so far with every tool call, so the cap must cover a long call."""
+    envelope = _envelope("check_availability", {"service": "diagnostic"})
+    envelope["message"]["call"]["transcript"] = "word " * 30_000
+    body = json.dumps(envelope).encode()
+
+    response = client.post(
+        PATHS["check_availability"], content=body, headers={"content-type": "application/json"}
+    )
+
+    assert len(body) > 64 * 1024
+    assert response.status_code == 200
+    assert _payload(response)["status"] == "ok"
+
+
 def test_an_oversized_body_is_rejected(client: TestClient):
-    big = json.dumps(_envelope("check_availability", {"service": "x" * 70_000})).encode()
+    big = json.dumps(_envelope("check_availability", {"service": "x" * (3 * 1024 * 1024)})).encode()
 
     response = client.post(
         PATHS["check_availability"], content=big, headers={"content-type": "application/json"}

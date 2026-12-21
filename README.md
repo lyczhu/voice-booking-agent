@@ -2,8 +2,9 @@
 
 An AI phone receptionist for appointment-based businesses. A business that misses a call loses the
 customer to whoever answers next, so this agent is built to finish the call: it checks availability,
-books, reschedules, cancels, takes a message, or warm-transfers an emergency to a human — and stops
-guessing when it cannot. The tenant is resolved from the dialled Vapi number, so the service model is
+books, reschedules, cancels and takes a message — and stops guessing when it cannot. An emergency is
+answered with a 911 prompt plus a callback capture; the demo number cannot place outbound calls, so
+no transfer is mounted. The tenant is resolved from the dialled Vapi number, so the service model is
 vertical-neutral; the first tenant is an HVAC / home-services company.
 
 ## architecture
@@ -15,12 +16,12 @@ flowchart LR
   F --> B["Booking domain services"]
   B --> R[("PostgreSQL appointment and reservation")]
   B --> G["Google Calendar"]
-  V --> T["Vapi transferCall warm transfer"]
+  V --> E["Emergency: 911 prompt + callback capture"]
   V --> W["FastAPI webhook"]
   W --> O[("Durable outbox")]
   O --> S["Post-call summary"]
   S --> H["HubSpot contact and note"]
-  S --> M["Twilio SMS"]
+  S --> M["SMS confirmation (client Twilio, optional)"]
   W --> D[("PostgreSQL calls events alerts callbacks")]
   D --> A["Metrics API"]
   A --> U["Minimal read-only dashboard"]
@@ -37,20 +38,21 @@ A booking completes only when the database and the calendar agree; conflicts are
 | `reschedule_appointment` | Function | Moves an existing calendar event |
 | `cancel_appointment` | Function | Cancels in the calendar and the database, then confirms |
 | `take_message` | Function | Creates a callback task for the call |
-| `transfer_to_human` | Vapi `transferCall` | Warm-transfers to an emergency or office destination, with fallback |
+| `transfer_to_human` | Vapi `transferCall` | Not mounted in the demo: the Vapi number has no outbound route, so emergencies get a 911 prompt and a callback task |
 
 Request and response schemas live next to the prompts in `prompts/tools/`.
 
 ## Stack
 
-- **Vapi** — voice orchestration, Function tools and Transfer Call.
+- **Vapi** — voice orchestration and Function tools; `transferCall` stays unmounted until an
+  outbound-capable number exists.
 - **Python 3.15** + **FastAPI** — tool endpoints, webhook handling, booking transactions, tenant
   configuration and dashboard API.
 - **PostgreSQL 17** — durable storage for calls, appointments, tool invocations, callback tasks and
   post-call jobs.
 - **SQLAlchemy 2 + Alembic** — async database access (asyncpg) and schema migrations.
-- **Google Calendar, OpenAI, HubSpot, Twilio** — appointment source of truth, post-call structured
-  summary, contact notes and SMS confirmation.
+- **Google Calendar, OpenAI, HubSpot, Twilio (optional)** — appointment source of truth, post-call
+  structured summary, contact notes, and SMS confirmation supplied by the client.
 - **Static HTML + vanilla JS** — read-only dashboard served by FastAPI, no build step and no CDN.
 - **Docker / Docker Compose** — delivery target.
 
@@ -113,4 +115,7 @@ tool endpoints stay unreachable until the service is exposed.
 
 `evals/calls.yaml` defines the scripted call suite: a fixed clock, synthetic identities and three
 repetitions per scenario. It is the only source for completion rate, latency and cost per call, so
-the project makes no performance claim before it passes.
+the project makes no performance claim before it passes. The real transport is the Vapi Chat API,
+which needs a payment method on the org; until then `pytest -m eval` fails as a configuration error
+and an offline run (`pytest tests/evals/test_suite_offline.py`) exercises the same judging, gating,
+reporting and cleanup paths without a model.

@@ -15,8 +15,9 @@ from voice_booking.config import Settings
 SIGNATURE_HEADER = "x-signature"
 TIMESTAMP_HEADER = "x-timestamp"
 REPLAY_WINDOW_SECONDS = 300
-MAX_BODY_BYTES = 64 * 1024
-# An end-of-call report carries the transcript and the full artifact, so it dwarfs a tool call.
+# A tool call arrives inside the same call object as an end-of-call report and carries the
+# transcript so far, so a long conversation overflows a single-request-sized cap.
+TOOL_MAX_BODY_BYTES = 2 * 1024 * 1024
 WEBHOOK_MAX_BODY_BYTES = 2 * 1024 * 1024
 
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import time
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -249,6 +250,34 @@ def test_end_report_records_the_call_start_time(client: TestClient, database: st
 
     calls = _rows(database, "select started_at from call")
     assert calls[0]["started_at"] is not None
+
+
+def test_end_report_derives_start_time_when_vapi_omits_it(client: TestClient, database: str):
+    payload = _report(
+        call={**CALL, "startedAt": None, "endedAt": "2026-03-10T18:01:35.000Z"},
+        durationSeconds=95,
+    )
+
+    assert _post(client, payload).status_code == 200
+
+    calls = _rows(database, "select started_at, ended_at, duration_sec from call")
+    assert calls[0]["started_at"] == calls[0]["ended_at"] - timedelta(seconds=95)
+
+
+def test_end_report_uses_the_report_time_when_both_timestamps_are_missing(
+    client: TestClient, database: str
+):
+    payload = _report(
+        call={**CALL, "startedAt": None, "endedAt": None},
+        durationSeconds=95,
+        timestamp=1797521578663,
+    )
+
+    assert _post(client, payload).status_code == 200
+
+    calls = _rows(database, "select started_at, ended_at, duration_sec from call")
+    assert calls[0]["ended_at"] is not None
+    assert calls[0]["started_at"] == calls[0]["ended_at"] - timedelta(seconds=95)
 
 
 def test_a_large_end_report_is_accepted(client: TestClient, database: str):
