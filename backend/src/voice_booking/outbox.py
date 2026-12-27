@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from voice_booking.alerts import raise_alert
+from voice_booking.calendar_adapter import CalendarAdapter, CalendarDep
 from voice_booking.config import Settings
 from voice_booking.db import Database, DatabaseDep, SettingsDep
 from voice_booking.idempotency import job_key, sms_confirmation_key
@@ -32,6 +34,11 @@ from voice_booking.models import (
 )
 from voice_booking.notifications import HttpNotifier, Notifier, compose_note, compose_sms
 from voice_booking.observability import mask_phone
+from voice_booking.reconciliation import (
+    converge_missing_end_reports,
+    reconcile_active_appointments,
+    sweep_expired_reservations,
+)
 from voice_booking.summaries import (
     OpenAISummaryGenerator,
     SummaryGenerator,
@@ -46,6 +53,7 @@ MAX_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 30
 CLAIM_BATCH = 20
 POLL_INTERVAL_SECONDS = 2.0
+MAINTENANCE_INTERVAL_SECONDS = 15.0
 PHONE_PATTERN = re.compile(r"^\+[1-9]\d{7,14}$")
 
 # A later node never overtakes an earlier one that is still queued or running.
@@ -142,17 +150,23 @@ class OutboxWorker:
         database: Database,
         settings: Settings,
         *,
-        generator: SummaryGenerator,
+        generator: SummaryGenerator | None,
         notifier: Notifier,
+        calendar: CalendarAdapter,
         interval_seconds: float = POLL_INTERVAL_SECONDS,
+        maintenance_interval_seconds: float = MAINTENANCE_INTERVAL_SECONDS,
     ) -> None:
         self._database = database
         self._settings = settings
         self._generator = generator
         self._notifier = notifier
+        self._calendar = calendar
         self._interval = interval_seconds
+        self._maintenance_interval = maintenance_interval_seconds
         self._task: asyncio.Task[None] | None = None
         self._partial_twilio_warned = False
+        self._hubspot_unconfigured_warned = False
+        self._last_maintenance: float | None = None
 
     async def start(self) -> None:
         if self._task is None:
@@ -181,13 +195,35 @@ class OutboxWorker:
                 await session.commit()
                 handled += 1
 
+    async def run_maintenance(self, *, now_utc: datetime | None = None) -> None:
+        """Recover what the request path could not finish: placeholders, drift, silent calls."""
+        now = now_utc or datetime.now(UTC)
+        async with self._database.session() as session:
+            await converge_missing_end_reports(session, now_utc=now)
+            await sweep_expired_reservations(session, self._calendar, now_utc=now)
+            await reconcile_active_appointments(session, self._calendar, now_utc=now)
+
     async def _loop(self) -> None:
         while True:
             try:
                 await self.run_once()
             except Exception:
                 logger.exception("outbox_round_failed")
+            await self._maintain_periodically()
             await asyncio.sleep(self._interval)
+
+    async def _maintain_periodically(self) -> None:
+        moment = time.monotonic()
+        if (
+            self._last_maintenance is not None
+            and moment - self._last_maintenance < self._maintenance_interval
+        ):
+            return
+        self._last_maintenance = moment
+        try:
+            await self.run_maintenance()
+        except Exception:
+            logger.exception("outbox_maintenance_failed")
 
     async def _execute(self, session: AsyncSession, job: PostCallJob, now_utc: datetime) -> None:
         # Rollback expires the row; the id read in the retry path must already be a plain local.
@@ -208,6 +244,12 @@ class OutboxWorker:
             return "skipped"
         match job.job_type:
             case "summary":
+                if self._generator is None:
+                    logger.info(
+                        "summary_skipped call_id=%s reason=llm_not_configured",
+                        call.vapi_call_id,
+                    )
+                    return "skipped"
                 await generate_summary(session, call, self._generator, now_utc)
                 return "succeeded"
             case "hubspot_note":
@@ -219,6 +261,9 @@ class OutboxWorker:
                 return "failed"
 
     async def _note(self, session: AsyncSession, call: Call, job: PostCallJob) -> str:
+        if not self._settings.hubspot_token:
+            self._warn_unconfigured_hubspot()
+            return "skipped"
         appointment = await _latest_booked_appointment(session, call.id)
         summary = dict(call.summary or {})
         phone = (
@@ -288,6 +333,11 @@ class OutboxWorker:
         if any(values) and not self._partial_twilio_warned:
             self._partial_twilio_warned = True
             logger.warning("twilio_partially_configured sms_treated_as_unset")
+
+    def _warn_unconfigured_hubspot(self) -> None:
+        if not self._hubspot_unconfigured_warned:
+            self._hubspot_unconfigured_warned = True
+            logger.info("hubspot_unconfigured hubspot_note_treated_as_unset")
 
     async def _schedule_retry(
         self,
@@ -391,17 +441,21 @@ async def _record_delivery(
 
 
 async def outbox_scope(
-    settings: SettingsDep, database: DatabaseDep
+    settings: SettingsDep, database: DatabaseDep, calendar: CalendarDep
 ) -> AsyncIterator[OutboxWorker | None]:
-    """Post-call work needs an LLM key; without one the worker stays off and webhooks still finalize."""
-    if database is None or not settings.llm_api_key:
+    """The worker starts with the database; a node whose integration is unset skips itself."""
+    if database is None:
         yield None
         return
+    generator = (
+        OpenAISummaryGenerator.from_settings(settings) if settings.llm_api_key else None
+    )
     worker = OutboxWorker(
         database,
         settings,
-        generator=OpenAISummaryGenerator.from_settings(settings),
+        generator=generator,
         notifier=HttpNotifier.from_settings(settings),
+        calendar=calendar,
     )
     await worker.start()
     try:

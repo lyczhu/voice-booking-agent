@@ -37,6 +37,7 @@ PLACEHOLDERS = (
     "{{VAPI_SERVER_CREDENTIAL_ID}}",
     "{{TENANT_TRANSFER_NUMBER}}",
     EMERGENCY_NUMBER_PLACEHOLDER,
+    "{{TENANT_TRANSFER_SIP_URI}}",
 )
 
 SERVER_MESSAGES = ("status-update", "end-of-call-report")
@@ -143,6 +144,7 @@ def render_tools(settings: Settings, *, include_transfer: bool) -> dict[str, dic
         EMERGENCY_NUMBER_PLACEHOLDER: settings.tenant_emergency_transfer_number
         or settings.tenant_transfer_number
         or "",
+        "{{TENANT_TRANSFER_SIP_URI}}": settings.tenant_transfer_sip_uri or "",
     }
     tools: dict[str, dict[str, Any]] = {}
     for path in sorted(TOOLS_DIR.glob("*.json")):
@@ -156,8 +158,19 @@ def render_tools(settings: Settings, *, include_transfer: bool) -> dict[str, dic
         name = tool_name(payload)
         if name == TRANSFER_TOOL and not include_transfer:
             continue
+        if name == TRANSFER_TOOL and settings.tenant_transfer_sip_uri:
+            _use_sip_destinations(payload, settings.tenant_transfer_sip_uri)
         tools[name] = payload
     return tools
+
+
+def _use_sip_destinations(payload: dict[str, Any], sip_uri: str) -> None:
+    """Without an outbound-capable number, both destinations dial the SIP URI instead."""
+    for destination in payload.get("destinations") or []:
+        if isinstance(destination, dict):
+            destination["type"] = "sip"
+            destination.pop("number", None)
+            destination["sipUri"] = sip_uri
 
 
 def tool_name(payload: dict[str, Any]) -> str:
@@ -209,12 +222,14 @@ class VapiPublisher:
     def _publish_assistant(self, tool_ids: dict[str, str]) -> dict[str, Any]:
         assistant_id = self._settings.vapi_assistant_id
         current = self._request("GET", f"/assistant/{assistant_id}")
-        model = current.get("model") or {}
+        existing_model = dict(current.get("model") or {})
         prompt = render_prompt(self._settings)
         body = {
+            # PATCH replaces the model object, so every existing model-level setting is kept.
             "model": {
-                "provider": model.get("provider"),
-                "model": model.get("model"),
+                **existing_model,
+                "provider": existing_model.get("provider"),
+                "model": existing_model.get("model"),
                 "messages": [{"role": "system", "content": prompt}],
                 "toolIds": list(tool_ids.values()),
             },

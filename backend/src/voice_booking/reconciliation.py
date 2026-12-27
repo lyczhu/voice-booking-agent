@@ -2,7 +2,8 @@
 
 The sweeper owns placeholders that never reached ``booked``; reconciliation only reports drift
 between the database and the calendar, because silently rewriting a booked appointment would
-hide a real calendar problem from the office.
+hide a real calendar problem from the office. A calendar that cannot be reached is not
+evidence of drift, so both passes wait for the next round instead of guessing.
 """
 
 from datetime import datetime, timedelta
@@ -12,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from voice_booking.alerts import raise_alert
 from voice_booking.calendar_adapter import CalendarAdapter, CalendarError, CalendarEvent
-from voice_booking.models import Appointment
+from voice_booking.models import Appointment, Call
+from voice_booking.vapi_events import END_REPORT_GRACE_SECONDS, converge_without_end_report
 
 RESERVATION_TTL_SECONDS = 15
 MOVE_TOLERANCE_SECONDS = 60
@@ -41,9 +43,15 @@ async def sweep_expired_reservations(
         )
     ).all()
 
+    handled = 0
     for appointment_id, key in rows:
-        event = await _event_for_key(calendar, key)
-        if event is None:
+        events = await _events_for_key(calendar, key)
+        if events is None:
+            # Releasing the slot while the calendar is unreachable could duplicate the event
+            # that was created before the request died.
+            continue
+        handled += 1
+        if not events:
             await session.execute(
                 update(Appointment)
                 .where(Appointment.id == appointment_id)
@@ -53,10 +61,10 @@ async def sweep_expired_reservations(
             await session.execute(
                 update(Appointment)
                 .where(Appointment.id == appointment_id)
-                .values(status="booked", calendar_event_id=event.event_id)
+                .values(status="booked", calendar_event_id=events[0].event_id)
             )
     await session.commit()
-    return len(rows)
+    return handled
 
 
 async def reconcile_active_appointments(
@@ -85,6 +93,8 @@ async def reconcile_active_appointments(
     raised: list[str] = []
     for appointment_id, tenant_id, call_id, key, starts_at in rows:
         events = await _events_for_key(calendar, key)
+        if events is None:
+            continue
         kind = _drift(events, starts_at)
         if kind is None:
             continue
@@ -112,13 +122,49 @@ def _drift(events: tuple[CalendarEvent, ...], starts_at: datetime) -> str | None
     return None
 
 
-async def _events_for_key(calendar: CalendarAdapter, key: str) -> tuple[CalendarEvent, ...]:
+async def _events_for_key(calendar: CalendarAdapter, key: str) -> tuple[CalendarEvent, ...] | None:
+    """None means the calendar could not be read; an empty tuple means there is no event."""
     try:
         return tuple(await calendar.find_by_key(key))
     except CalendarError:
-        return ()
+        return None
 
 
-async def _event_for_key(calendar: CalendarAdapter, key: str) -> CalendarEvent | None:
-    events = await _events_for_key(calendar, key)
-    return events[0] if events else None
+async def converge_missing_end_reports(
+    session: AsyncSession,
+    *,
+    now_utc: datetime,
+    grace_seconds: int = END_REPORT_GRACE_SECONDS,
+) -> int:
+    """Converge calls whose ended status arrived but the end-of-call report never did.
+
+    The call stays non-final so a late report can still replace the transcript and costs.
+    """
+    cutoff = now_utc - timedelta(seconds=grace_seconds)
+    calls = (
+        await session.scalars(
+            select(Call).where(
+                Call.finalization_status != "final",
+                Call.ended_at.is_not(None),
+                Call.ended_at <= cutoff,
+            )
+        )
+    ).all()
+    for call in calls:
+        report = converge_without_end_report(
+            call.finalization_status, call.outcome, call.ended_at, now_utc, grace_seconds
+        )
+        if report is None:
+            continue
+        call.outcome = report.outcome
+        await raise_alert(
+            session,
+            tenant_id=call.tenant_id,
+            call_id=call.id,
+            alert_type=report.alert_type,
+            severity="warning",
+            message=f"call {call.vapi_call_id} ended without an end-of-call report",
+            dedup_key=f"{report.alert_type}:{call.id}",
+        )
+    await session.commit()
+    return len(calls)

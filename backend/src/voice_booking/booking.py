@@ -117,6 +117,7 @@ async def book_appointment(
             calendar,
             config,
             tenant_id,
+            call_id,
             service,
             key,
             start,
@@ -441,6 +442,7 @@ async def _discard_event(
     calendar: CalendarAdapter,
     config: AvailabilityConfig,
     tenant_id: uuid.UUID,
+    call_id: uuid.UUID,
     service: str,
     key: str,
     starts_at: datetime,
@@ -451,7 +453,7 @@ async def _discard_event(
     try:
         await calendar.cancel(event.event_id)
     except CalendarError:
-        await _park(session, tenant_id, None, appointment_id)
+        await _park(session, tenant_id, call_id, appointment_id)
         return AppointmentResult(
             "failed",
             appointment_id,

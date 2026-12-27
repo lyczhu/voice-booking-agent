@@ -10,6 +10,8 @@ import time
 from collections import deque
 from collections.abc import Mapping
 
+from starlette.requests import Request
+
 from voice_booking.config import Settings
 
 SIGNATURE_HEADER = "x-signature"
@@ -69,6 +71,23 @@ def authenticate(
     except WebhookSignatureError as error:
         return error.reason
     return None
+
+
+async def read_bounded_body(request: Request, limit: int) -> bytes | None:
+    """Read the body up to ``limit`` bytes; None when the request is larger than that."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > limit:
+                return None
+        except ValueError:
+            pass
+    chunks = bytearray()
+    async for chunk in request.stream():
+        if len(chunks) + len(chunk) > limit:
+            return None
+        chunks.extend(chunk)
+    return bytes(chunks)
 
 
 class RateLimiter:

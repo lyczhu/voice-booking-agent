@@ -3,6 +3,51 @@
 # Deploy-only (VAPI_DEPLOY_API_KEY) and eval-only (EVAL_*) variables live outside this file.
 name: voice-booking-agent
 
+x-app-image: &app-image
+  image: voice-booking-agent:local
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+
+x-app-environment: &app-environment
+  # local | acceptance; the service enforces the per-profile requirements at startup.
+  APP_PROFILE: ${APP_PROFILE:?APP_PROFILE is required}
+  APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL:-}
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}
+  VAPI_API_KEY: ${VAPI_API_KEY:?VAPI_API_KEY is required}
+  VAPI_ASSISTANT_ID: ${VAPI_ASSISTANT_ID:?VAPI_ASSISTANT_ID is required}
+  VAPI_PHONE_NUMBER_ID: ${VAPI_PHONE_NUMBER_ID:?VAPI_PHONE_NUMBER_ID is required}
+  VAPI_SERVER_CREDENTIAL_ID: ${VAPI_SERVER_CREDENTIAL_ID:?VAPI_SERVER_CREDENTIAL_ID is required}
+  VAPI_HMAC_SECRET: ${VAPI_HMAC_SECRET:?VAPI_HMAC_SECRET is required}
+  GOOGLE_SERVICE_ACCOUNT_FILE: ${GOOGLE_SERVICE_ACCOUNT_FILE:-/app/secrets/google-service-account.json}
+  GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:?GOOGLE_CALENDAR_ID is required}
+  # Defaults follow the reference deployment (deploy/.env.example): Google Calendar cold calls
+  # measured ~3.6 s, so the budget must stay close to the 7.5 s tool deadline.
+  CALENDAR_TOTAL_TIMEOUT_MS: ${CALENDAR_TOTAL_TIMEOUT_MS:-7000}
+  CALENDAR_MAX_ATTEMPTS: ${CALENDAR_MAX_ATTEMPTS:-2}
+  TENANT_NAME: ${TENANT_NAME:?TENANT_NAME is required}
+  TENANT_TIMEZONE: ${TENANT_TIMEZONE:?TENANT_TIMEZONE is required}
+  TENANT_PHONE_NUMBER: ${TENANT_PHONE_NUMBER:?TENANT_PHONE_NUMBER is required}
+  TENANT_TRANSFER_NUMBER: ${TENANT_TRANSFER_NUMBER:?TENANT_TRANSFER_NUMBER is required}
+  TENANT_EMERGENCY_TRANSFER_NUMBER: ${TENANT_EMERGENCY_TRANSFER_NUMBER:-}
+  TENANT_TRANSFER_SIP_URI: ${TENANT_TRANSFER_SIP_URI:-}
+  TENANT_BOOKING_WINDOW_DAYS: ${TENANT_BOOKING_WINDOW_DAYS:?TENANT_BOOKING_WINDOW_DAYS is required}
+  TENANT_SLOT_MINUTES: ${TENANT_SLOT_MINUTES:?TENANT_SLOT_MINUTES is required}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
+  SUMMARY_MODEL: ${SUMMARY_MODEL:-}
+  SUMMARY_JSON_MODE: ${SUMMARY_JSON_MODE:-json_schema}
+  SUMMARY_ENABLE_THINKING: ${SUMMARY_ENABLE_THINKING:-}
+  SUMMARY_THINKING_BUDGET: ${SUMMARY_THINKING_BUDGET:-}
+  HUBSPOT_TOKEN: ${HUBSPOT_TOKEN:-}
+  TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+  TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+  TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+  DASHBOARD_OPERATOR_TOKEN: ${DASHBOARD_OPERATOR_TOKEN:-}
+  VOICE_LATENCY_P50_BUDGET_MS: ${VOICE_LATENCY_P50_BUDGET_MS:?VOICE_LATENCY_P50_BUDGET_MS is required}
+  VOICE_LATENCY_P95_BUDGET_MS: ${VOICE_LATENCY_P95_BUDGET_MS:?VOICE_LATENCY_P95_BUDGET_MS is required}
+  TOOL_LATENCY_BUDGET_MS: ${TOOL_LATENCY_BUDGET_MS:?TOOL_LATENCY_BUDGET_MS is required}
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -21,50 +66,25 @@ services:
       timeout: 5s
       retries: 10
 
-  app:
+  # One-shot schema migration and tenant seed; the app starts only after this exits 0.
+  migrate:
     profiles: ["app"]
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    restart: unless-stopped
+    <<: *app-image
+    restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
-    environment:
-      # local | acceptance; the service enforces the per-profile requirements at startup.
-      APP_PROFILE: ${APP_PROFILE:?APP_PROFILE is required}
-      APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL:-}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}
-      VAPI_API_KEY: ${VAPI_API_KEY:?VAPI_API_KEY is required}
-      VAPI_ASSISTANT_ID: ${VAPI_ASSISTANT_ID:?VAPI_ASSISTANT_ID is required}
-      VAPI_PHONE_NUMBER_ID: ${VAPI_PHONE_NUMBER_ID:?VAPI_PHONE_NUMBER_ID is required}
-      VAPI_SERVER_CREDENTIAL_ID: ${VAPI_SERVER_CREDENTIAL_ID:?VAPI_SERVER_CREDENTIAL_ID is required}
-      VAPI_HMAC_SECRET: ${VAPI_HMAC_SECRET:?VAPI_HMAC_SECRET is required}
-      GOOGLE_SERVICE_ACCOUNT_FILE: ${GOOGLE_SERVICE_ACCOUNT_FILE:-/app/secrets/google-service-account.json}
-      GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:?GOOGLE_CALENDAR_ID is required}
-      CALENDAR_TOTAL_TIMEOUT_MS: ${CALENDAR_TOTAL_TIMEOUT_MS:-3000}
-      CALENDAR_MAX_ATTEMPTS: ${CALENDAR_MAX_ATTEMPTS:-3}
-      TENANT_NAME: ${TENANT_NAME:?TENANT_NAME is required}
-      TENANT_TIMEZONE: ${TENANT_TIMEZONE:?TENANT_TIMEZONE is required}
-      TENANT_PHONE_NUMBER: ${TENANT_PHONE_NUMBER:?TENANT_PHONE_NUMBER is required}
-      TENANT_TRANSFER_NUMBER: ${TENANT_TRANSFER_NUMBER:?TENANT_TRANSFER_NUMBER is required}
-      TENANT_EMERGENCY_TRANSFER_NUMBER: ${TENANT_EMERGENCY_TRANSFER_NUMBER:-}
-      TENANT_BOOKING_WINDOW_DAYS: ${TENANT_BOOKING_WINDOW_DAYS:?TENANT_BOOKING_WINDOW_DAYS is required}
-      TENANT_SLOT_MINUTES: ${TENANT_SLOT_MINUTES:?TENANT_SLOT_MINUTES is required}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_BASE_URL: ${LLM_BASE_URL:-}
-      SUMMARY_MODEL: ${SUMMARY_MODEL:-}
-      SUMMARY_JSON_MODE: ${SUMMARY_JSON_MODE:-json_schema}
-      SUMMARY_ENABLE_THINKING: ${SUMMARY_ENABLE_THINKING:-}
-      SUMMARY_THINKING_BUDGET: ${SUMMARY_THINKING_BUDGET:-}
-      HUBSPOT_TOKEN: ${HUBSPOT_TOKEN:-}
-      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
-      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
-      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
-      DASHBOARD_OPERATOR_TOKEN: ${DASHBOARD_OPERATOR_TOKEN:-}
-      VOICE_LATENCY_P50_BUDGET_MS: ${VOICE_LATENCY_P50_BUDGET_MS:?VOICE_LATENCY_P50_BUDGET_MS is required}
-      VOICE_LATENCY_P95_BUDGET_MS: ${VOICE_LATENCY_P95_BUDGET_MS:?VOICE_LATENCY_P95_BUDGET_MS is required}
-      TOOL_LATENCY_BUDGET_MS: ${TOOL_LATENCY_BUDGET_MS:?TOOL_LATENCY_BUDGET_MS is required}
+    environment: *app-environment
+    entrypoint: ["alembic", "upgrade", "head"]
+
+  app:
+    profiles: ["app"]
+    <<: *app-image
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment: *app-environment
     volumes:
       # On a Linux host run `sudo deploy/prepare-secrets.sh` so uid 10001 can read the key.
       - ../secrets:/app/secrets:ro

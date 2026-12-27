@@ -66,7 +66,12 @@ def _assistant_state() -> dict[str, Any]:
     return {
         "id": ASSISTANT_ID,
         "name": "Voice Booking Assistant",
-        "model": {"provider": "openai", "model": "gpt-x", "toolIds": []},
+        "model": {
+            "provider": "openai",
+            "model": "gpt-x",
+            "temperature": 0.4,
+            "toolIds": [],
+        },
         "server": {"url": "https://old.example/webhooks/vapi"},
         "serverMessages": [],
     }
@@ -118,6 +123,18 @@ def test_an_empty_emergency_number_falls_back_to_the_office_line():
     assert destinations[0]["number"] == "+12025550150"
 
 
+def test_a_sip_uri_replaces_both_transfer_destinations():
+    settings = _settings(tenant_transfer_sip_uri="sip:desk@sip.example.test")
+
+    tools = render_tools(settings, include_transfer=True)
+
+    destinations = tools["transfer_to_human"]["destinations"]
+    assert [entry["type"] for entry in destinations] == ["sip", "sip"]
+    assert [entry["sipUri"] for entry in destinations] == ["sip:desk@sip.example.test"] * 2
+    assert all("number" not in entry for entry in destinations)
+    assert "{{" not in json.dumps(tools["transfer_to_human"])
+
+
 def test_publishing_creates_missing_tools_and_patches_the_assistant():
     state: dict[str, Any] = {}
     requests: list[dict[str, Any]] = []
@@ -155,6 +172,7 @@ def test_publishing_creates_missing_tools_and_patches_the_assistant():
     assert body["silenceTimeoutSeconds"] == 20
     assert len(body["model"]["toolIds"]) == 5
     assert body["model"]["provider"] == "openai"
+    assert body["model"]["temperature"] == 0.4
 
     assert result["assistant"]["server_url"] == "https://example.test/webhooks/vapi"
     assert len(result["assistant"]["tool_ids"]) == 5

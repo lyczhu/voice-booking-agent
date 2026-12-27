@@ -89,7 +89,11 @@ class StubNotifier:
 
 def _worker(database_url: str, settings: Settings, generator, notifier) -> OutboxWorker:
     return OutboxWorker(
-        Database.from_url(database_url), settings, generator=generator, notifier=notifier
+        Database.from_url(database_url),
+        settings,
+        generator=generator,
+        notifier=notifier,
+        calendar=FakeCalendarAdapter(),
     )
 
 
@@ -303,7 +307,12 @@ async def test_sms_is_skipped_when_twilio_is_unconfigured(
     log = EventLog()
     worker = _worker(
         migrated_database,
-        Settings(app_profile="local", llm_api_key="key", summary_model="gpt-test"),
+        Settings(
+            app_profile="local",
+            llm_api_key="key",
+            summary_model="gpt-test",
+            hubspot_token="hubspot-token",
+        ),
         StubGenerator(log),
         StubNotifier(log),
     )
@@ -313,6 +322,61 @@ async def test_sms_is_skipped_when_twilio_is_unconfigured(
     assert log == ["summary", "note"]
     jobs = await _jobs(db_session)
     assert jobs["sms_confirmation"].status == "skipped"
+    assert await db_session.scalar(select(func.count()).select_from(Alert)) == 0
+
+
+async def test_note_is_skipped_when_hubspot_is_unconfigured(
+    db_session, tenant_and_call, migrated_database
+):
+    tenant, call = tenant_and_call
+    await _enqueue_all(db_session, tenant, call)
+    await _booked_appointment(db_session, tenant, call)
+    log = EventLog()
+    worker = _worker(
+        migrated_database,
+        Settings(app_profile="local", llm_api_key="key", summary_model="gpt-test"),
+        StubGenerator(log),
+        StubNotifier(log),
+    )
+
+    await worker.run_once(now_utc=NOW)
+
+    assert log == ["summary"]
+    jobs = await _jobs(db_session)
+    assert jobs["summary"].status == "succeeded"
+    assert jobs["hubspot_note"].status == "skipped"
+    assert jobs["sms_confirmation"].status == "skipped"
+    assert await db_session.scalar(select(func.count()).select_from(Alert)) == 0
+
+
+async def test_summary_is_skipped_when_no_llm_is_configured(
+    db_session, tenant_and_call, migrated_database
+):
+    tenant, call = tenant_and_call
+    call.outcome = "booked"
+    await _enqueue_all(db_session, tenant, call)
+    await _booked_appointment(db_session, tenant, call)
+    log = EventLog()
+    worker = _worker(
+        migrated_database,
+        Settings(
+            app_profile="local",
+            hubspot_token="hubspot-token",
+            twilio_account_sid="AC123",
+            twilio_auth_token="twilio-token",
+            twilio_from_number="+12025550199",
+        ),
+        None,
+        StubNotifier(log),
+    )
+
+    await worker.run_once(now_utc=NOW)
+
+    assert log == ["note", "sms"]
+    jobs = await _jobs(db_session)
+    assert jobs["summary"].status == "skipped"
+    assert jobs["hubspot_note"].status == "succeeded"
+    assert jobs["sms_confirmation"].status == "succeeded"
     assert await db_session.scalar(select(func.count()).select_from(Alert)) == 0
 
 
@@ -346,3 +410,33 @@ async def test_booking_enqueues_exactly_one_sms_confirmation(db_session, tenant_
 
     jobs = await db_session.scalars(select(PostCallJob))
     assert [job.job_type for job in jobs] == ["sms_confirmation"]
+
+
+async def test_worker_maintenance_releases_an_expired_placeholder(
+    db_session, tenant_and_call, migrated_database
+):
+    tenant, call = tenant_and_call
+    stale = Appointment(
+        tenant_id=tenant.id,
+        call_id=call.id,
+        calendar_event_key="stale-key",
+        customer_name=NAME,
+        customer_phone=PHONE,
+        service="diagnostic",
+        starts_at=SLOT,
+        ends_at=SLOT + timedelta(minutes=30),
+        status="reserved",
+        idempotency_key="stale-key",
+        created_at=NOW - timedelta(seconds=60),
+    )
+    db_session.add(stale)
+    await db_session.commit()
+    log = EventLog()
+    worker = _worker(migrated_database, CONFIGURED, StubGenerator(log), StubNotifier(log))
+
+    await worker.run_maintenance(now_utc=NOW)
+
+    await db_session.refresh(stale)
+    assert stale.status == "failed"
+    assert stale.failure_code == "reservation_expired"
+    assert log == []

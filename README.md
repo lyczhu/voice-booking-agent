@@ -75,6 +75,10 @@ docker compose -f deploy/docker-compose.yml up -d postgres
 docker compose -f deploy/docker-compose.yml --profile app up -d --build
 ```
 
+The `migrate` service runs `alembic upgrade head` (schema plus tenant seed) and the `app` container
+waits for it to exit successfully. Re-run it on its own after pulling new migrations:
+`docker compose -f deploy/docker-compose.yml --profile app run --rm migrate`.
+
 The Google service-account key belongs in `secrets/` on the host that runs the container; that
 directory is never committed. Vapi calls server messages and Function tools over public HTTPS, so the
 tool endpoints stay unreachable until the service is exposed.

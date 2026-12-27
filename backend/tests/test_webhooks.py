@@ -9,14 +9,14 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select, text
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from voice_booking.bootstrap import bootstrap_tenant
 from voice_booking.config import Settings, get_settings
 from voice_booking.main import create_app
-from voice_booking.models import Call, PostCallJob, WebhookEvent
+from voice_booking.models import Call, PostCallJob, Tenant, WebhookEvent
 from voice_booking.observability import request_latency_samples
 from voice_booking.security import SIGNATURE_HEADER, TIMESTAMP_HEADER, compute_signature
 
@@ -419,6 +419,17 @@ def test_verification_without_a_secret_fails_closed(
     assert _count(database, "call") == 0
 
 
+def test_an_oversized_body_is_rejected(client: TestClient, database: str):
+    body = b"x" * (2 * 1024 * 1024 + 1)
+
+    response = client.post(
+        "/webhooks/vapi", content=body, headers={"content-type": "application/json"}
+    )
+
+    assert response.status_code == 413
+    assert _count(database, "webhook_event") == 0
+
+
 def test_webhook_p95_stays_inside_the_budget(client: TestClient, database: str):
     durations = []
     for index in range(20):
@@ -435,3 +446,52 @@ def test_webhook_p95_stays_inside_the_budget(client: TestClient, database: str):
     samples = sorted(request_latency_samples() or durations)
     p95 = samples[math.ceil(0.95 * len(samples)) - 1]
     assert p95 <= 300
+
+
+async def _seed_foreign_call(url: str) -> None:
+    engine = _engine(url)
+    async with engine.begin() as connection:
+        tenant_id = await connection.scalar(
+            insert(Tenant.__table__)
+            .values(
+                slug="other",
+                display_name="Other HVAC",
+                timezone="America/New_York",
+                business_hours={"closures": []},
+                services=[{"code": "diagnostic", "label": "Diagnostic visit", "minutes": 30}],
+                transfer_number="+12025550160",
+                calendar_id="calendar-2",
+                phone_number_e164="+12025550190",
+                vapi_phone_number_id="pn-other",
+                booking_window_days=14,
+                slot_minutes=30,
+                booking_buffer_minutes=0,
+            )
+            .returning(Tenant.id)
+        )
+        await connection.execute(
+            insert(Call.__table__).values(
+                tenant_id=tenant_id,
+                vapi_call_id="vapi-call-1",
+                from_number="+12025550101",
+                to_number="+12025550190",
+                finalization_status="open",
+                transferred_to_human=False,
+            )
+        )
+    await engine.dispose()
+
+
+def test_a_call_owned_by_another_tenant_is_recorded_as_failed(client: TestClient, database: str):
+    asyncio.run(_seed_foreign_call(database))
+
+    response = _post(client, _report())
+
+    assert response.status_code == 200
+    events = _rows(database, "select status, error_code from webhook_event")
+    assert events == [{"status": "failed", "error_code": "tenant_mismatch"}]
+    assert _count(database, "call") == 1
+    assert _count(database, "post_call_job") == 0
+    assert _rows(database, "select finalization_status from call") == [
+        {"finalization_status": "open"}
+    ]

@@ -10,11 +10,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.evals.cleanup import cleanup_scenario, empty_cleanup, merge_cleanup
 from tests.evals.fixtures import reset_database, seed_case, seed_tenant
 from tests.evals.loader import Suite, load_suite
 from tests.evals.report import CaseResult, evaluate_gates, write_report
 from tests.evals.runner import ChatTransport, observe, score
 from tests.evals.transport import VapiChatTransport
+from voice_booking.calendar_adapter import build_calendar_adapter
 from voice_booking.config import Settings, get_settings
 from voice_booking.db import Database
 from voice_booking.metrics import config_hash
@@ -24,7 +26,14 @@ pytestmark = pytest.mark.eval
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SUITE_PATH = REPO_ROOT / "evals" / "calls.yaml"
 OUTPUT_ROOT = Path(os.environ.get("EVAL_OUTPUT_DIR") or REPO_ROOT / "evals" / "output")
-REQUIRED_ENV = ("VAPI_API_KEY", "VAPI_ASSISTANT_ID", "APP_PUBLIC_BASE_URL", "DATABASE_URL")
+REQUIRED_ENV = (
+    "VAPI_API_KEY",
+    "VAPI_ASSISTANT_ID",
+    "APP_PUBLIC_BASE_URL",
+    "DATABASE_URL",
+    "GOOGLE_SERVICE_ACCOUNT_FILE",
+    "GOOGLE_CALENDAR_ID",
+)
 
 
 def _transport(suite: Suite, database: Database) -> ChatTransport:
@@ -62,45 +71,57 @@ def test_the_acceptance_suite_meets_every_gate(suite, database):
         app_profile=os.environ.get("APP_PROFILE", "acceptance"),
         database_url=settings_db_url(),
     )
+    calendar = build_calendar_adapter(settings)
     generated_at = datetime.now(UTC).isoformat()
     results: list[CaseResult] = []
+    cleanup = empty_cleanup()
 
     import asyncio
 
     async def run_all() -> None:
-        for scenario in suite.scenarios:
-            for repetition in range(1, suite.repetitions + 1):
-                # One scenario per database: a slot booked by another scenario would otherwise
-                # collide on the tenant-wide active-slot index.
-                await reset_database(database)
-                await seed_tenant(database, suite)
-                async with database.session() as session:
-                    seeded = await seed_case(session, suite, scenario, repetition=repetition)
-                    await session.commit()
-                await transport.run(scenario, vapi_call_id=seeded.vapi_call_id)
-                async with database.session() as session:
-                    observation = await observe(session, seeded, suite)
-                verdict = score(scenario, observation, suite)
-                results.append(
-                    CaseResult(
-                        case_id=scenario.id,
-                        repetition=repetition,
-                        critical=scenario.critical,
-                        informational=scenario.informational,
-                        passed=verdict.passed,
-                        outcome=observation.outcome,
-                        fields_correct=verdict.fields_correct,
-                        fields_total=verdict.fields_total,
-                        metrics={
-                            "tool_latency_ms": await _first_tool_latency(session, seeded),
-                            "first_audio_latency_ms": None,
-                            "cost_cents": await _cost(session, seeded),
-                            "duplicates": observation.duplicate_events,
-                        },
-                        failures=verdict.failures,
-                        details={"unjudged": list(verdict.unjudged)},
+        nonlocal cleanup
+        try:
+            for scenario in suite.scenarios:
+                for repetition in range(1, suite.repetitions + 1):
+                    # One scenario per database: a slot booked by another scenario would otherwise
+                    # collide on the tenant-wide active-slot index.
+                    await reset_database(database)
+                    await seed_tenant(database, suite)
+                    async with database.session() as session:
+                        seeded = await seed_case(session, suite, scenario, repetition=repetition)
+                        await session.commit()
+                    await transport.run(scenario, vapi_call_id=seeded.vapi_call_id)
+                    async with database.session() as session:
+                        observation = await observe(session, seeded, suite)
+                        latencies = await _tool_latencies(session, seeded)
+                        cost = await _cost(session, seeded)
+                    verdict = score(scenario, observation, suite)
+                    results.append(
+                        CaseResult(
+                            case_id=scenario.id,
+                            repetition=repetition,
+                            critical=scenario.critical,
+                            informational=scenario.informational,
+                            passed=verdict.passed,
+                            outcome=observation.outcome,
+                            fields_correct=verdict.fields_correct,
+                            fields_total=verdict.fields_total,
+                            metrics={
+                                "tool_latency_ms": _mean_latency(latencies),
+                                "tool_latency_samples": latencies,
+                                "first_audio_latency_ms": None,
+                                "cost_cents": cost,
+                                "duplicates": observation.duplicate_events,
+                            },
+                            failures=verdict.failures,
+                            details={"unjudged": list(verdict.unjudged)},
+                        )
                     )
-                )
+                    cleanup = merge_cleanup(cleanup, await cleanup_scenario(database, calendar))
+        finally:
+            close = getattr(calendar, "aclose", None)
+            if close is not None:
+                await close()
 
     asyncio.run(run_all())
     gates = evaluate_gates(
@@ -121,7 +142,7 @@ def test_the_acceptance_suite_meets_every_gate(suite, database):
         },
         results=results,
         gates=gates,
-        cleanup={"calendar_events_removed": 0, "callbacks_removed": 0, "alerts_removed": 0},
+        cleanup=cleanup,
         generated_at=generated_at,
     )
 
@@ -135,16 +156,22 @@ def settings_db_url() -> str:
     return value
 
 
-async def _first_tool_latency(session, seeded) -> int | None:
-    from sqlalchemy import func, select
+async def _tool_latencies(session, seeded) -> list[int]:
+    from sqlalchemy import select
 
     from voice_booking.models import ToolInvocation
 
-    return await session.scalar(
-        select(func.avg(ToolInvocation.latency_ms)).where(
-            ToolInvocation.call_id == seeded.call_id
+    return list(
+        await session.scalars(
+            select(ToolInvocation.latency_ms)
+            .where(ToolInvocation.call_id == seeded.call_id)
+            .order_by(ToolInvocation.created_at)
         )
     )
+
+
+def _mean_latency(values: list[int]) -> int | None:
+    return round(sum(values) / len(values)) if values else None
 
 
 async def _cost(session, seeded) -> int | None:

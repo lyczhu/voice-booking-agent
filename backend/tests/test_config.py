@@ -33,9 +33,10 @@ def test_acceptance_profile_requires_credentials():
 
 def test_acceptance_profile_names_only_the_missing_credentials():
     with pytest.raises(ValidationError) as error:
-        Settings(app_profile="acceptance", vapi_hmac_secret="hmac")
+        Settings(app_profile="acceptance", database_url="", vapi_hmac_secret="hmac")
 
     message = str(error.value)
+    assert "DATABASE_URL" in message
     assert "VAPI_SERVER_CREDENTIAL_ID" in message
     assert "DASHBOARD_OPERATOR_TOKEN" in message
     assert "VAPI_HMAC_SECRET" not in message
@@ -44,6 +45,7 @@ def test_acceptance_profile_names_only_the_missing_credentials():
 def test_acceptance_profile_accepts_complete_credentials():
     settings = Settings(
         app_profile="acceptance",
+        database_url="postgresql+asyncpg://u:p@localhost/db",
         vapi_hmac_secret="hmac",
         vapi_server_credential_id="credential",
         dashboard_operator_token="operator",
@@ -104,6 +106,7 @@ def test_calendar_budget_must_fit_inside_the_tool_deadline():
 
 def test_settings_are_read_from_process_environment(monkeypatch):
     monkeypatch.setenv("APP_PROFILE", "acceptance")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
     monkeypatch.setenv("VAPI_HMAC_SECRET", "from-env")
     monkeypatch.setenv("VAPI_SERVER_CREDENTIAL_ID", "from-env")
     monkeypatch.setenv("DASHBOARD_OPERATOR_TOKEN", "from-env")

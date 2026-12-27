@@ -22,7 +22,7 @@ from voice_booking.db import Database, DatabaseDep
 from voice_booking.models import Call, Tenant, TransferAttempt, WebhookEvent
 from voice_booking.observability import record_request_latency
 from voice_booking.outbox import enqueue_call_jobs
-from voice_booking.security import WEBHOOK_MAX_BODY_BYTES, authenticate
+from voice_booking.security import WEBHOOK_MAX_BODY_BYTES, authenticate, read_bounded_body
 from voice_booking.tenancy import resolve_tenant
 from voice_booking.vapi_events import (
     CLOSED_OUTCOME,
@@ -51,8 +51,8 @@ async def receive(request: Request, settings: SettingsDep, database: DatabaseDep
 
 
 async def _handle(request: Request, settings: Settings, database: Database | None) -> Response:
-    raw_body = await request.body()
-    if len(raw_body) > WEBHOOK_MAX_BODY_BYTES:
+    raw_body = await read_bounded_body(request, WEBHOOK_MAX_BODY_BYTES)
+    if raw_body is None:
         return JSONResponse({"error": "request_too_large"}, status_code=413)
 
     rejected = authenticate(raw_body, request.headers, settings)
@@ -114,6 +114,14 @@ async def _persist(
         return True
 
     call = await _upsert_call(session, tenant, event)
+    if call is None:
+        await _mark_event(session, event_id, status="failed", error_code="tenant_mismatch")
+        logger.warning(
+            "webhook_call_tenant_mismatch call_id=%s tenant_id=%s",
+            event.call.vapi_call_id,
+            tenant.id,
+        )
+        return True
     if isinstance(event, StatusUpdate):
         await _apply_status(session, call, event)
     elif isinstance(event, EndOfCallReport):
@@ -138,10 +146,19 @@ async def _upsert_call(
     session: AsyncSession,
     tenant: Tenant,
     event: CallStarted | StatusUpdate | EndOfCallReport,
-) -> Call:
-    call = await session.scalar(select(Call).where(Call.vapi_call_id == event.call.vapi_call_id))
+) -> Call | None:
+    call = await session.scalar(
+        select(Call).where(
+            Call.vapi_call_id == event.call.vapi_call_id, Call.tenant_id == tenant.id
+        )
+    )
     if call is not None:
         return call
+    owner = await session.scalar(
+        select(Call.tenant_id).where(Call.vapi_call_id == event.call.vapi_call_id)
+    )
+    if owner is not None:
+        return None
     call = Call(
         tenant_id=tenant.id,
         vapi_call_id=event.call.vapi_call_id,

@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from voice_booking.config import Settings
 from voice_booking.db import SettingsDep
-from voice_booking.metrics import config_hash, median_of, percentile_summary, rate
+from voice_booking.metrics import config_hash, rate
 from voice_booking.models import Alert, Call, CallbackTask, EvalCaseResult, EvalRun, ToolInvocation
 from voice_booking.observability import mask_name, mask_phone
 
@@ -42,36 +42,61 @@ async def require_operator(
 async def build_summary(
     session: AsyncSession, settings: Settings, *, now_utc: datetime
 ) -> dict[str, Any]:
-    calls = (
+    # Percentiles and counts are aggregated in SQL: the summary must not load every call row
+    # into application memory as the call history grows.
+    totals = (
         await session.execute(
             select(
-                Call.outcome,
-                Call.transferred_to_human,
-                Call.cost_cents,
-                Call.first_audio_latency_ms,
+                func.count().label("calls"),
+                func.count(Call.outcome).label("with_outcome"),
+                func.count().filter(Call.transferred_to_human.is_(True)).label("transferred"),
+                func.count(Call.cost_cents).label("cost_samples"),
+                func.percentile_cont(0.5).within_group(Call.cost_cents).label("cost_median"),
+                func.percentile_disc(0.5)
+                .within_group(Call.first_audio_latency_ms)
+                .label("audio_p50"),
+                func.percentile_disc(0.95)
+                .within_group(Call.first_audio_latency_ms)
+                .label("audio_p95"),
+                func.count(Call.first_audio_latency_ms).label("audio_samples"),
             )
         )
+    ).one()
+    outcome_rows = (
+        await session.execute(select(Call.outcome, func.count()).group_by(Call.outcome))
     ).all()
-    latencies = list(await session.scalars(select(ToolInvocation.latency_ms)))
+    tool = (
+        await session.execute(
+            select(
+                func.percentile_disc(0.5).within_group(ToolInvocation.latency_ms).label("p50"),
+                func.percentile_disc(0.95).within_group(ToolInvocation.latency_ms).label("p95"),
+                func.count(ToolInvocation.latency_ms).label("samples"),
+            )
+        )
+    ).one()
 
     outcomes = {name: 0 for name in OUTCOMES}
-    transferred = 0
-    with_outcome = 0
-    for outcome, was_transferred, _cost, _audio in calls:
+    for outcome, count in outcome_rows:
         if outcome in outcomes:
-            outcomes[outcome] += 1
-        if outcome:
-            with_outcome += 1
-        if was_transferred:
-            transferred += 1
+            outcomes[outcome] = count
 
+    with_outcome = totals.with_outcome
     completion_rate = rate(sum(outcomes[name] for name in COMPLETED_OUTCOMES), with_outcome)
-    transfer_rate = rate(transferred, with_outcome)
+    transfer_rate = rate(totals.transferred, with_outcome)
     fallback_rate = rate(outcomes["fallback_message"], with_outcome)
-    tool_latency = percentile_summary(latencies)
-    first_audio = percentile_summary([row[3] for row in calls])
-    cost_median = median_of(row[2] for row in calls if row[2] is not None)
-    cost_missing = sum(1 for row in calls if row[2] is None)
+    tool_latency = {"p50": tool.p50, "p95": tool.p95, "samples": tool.samples, "missing": 0}
+    first_audio = {
+        "p50": totals.audio_p50,
+        "p95": totals.audio_p95,
+        "samples": totals.audio_samples,
+        "missing": totals.calls - totals.audio_samples,
+    }
+    cost_median: int | float | None = None
+    if totals.cost_median is not None:
+        value = float(totals.cost_median)
+        cost_median = int(value) if value.is_integer() else value
+    cost_samples = totals.cost_samples
+    cost_missing = totals.calls - cost_samples
     field_accuracy, evaluation = await _latest_eval(session)
 
     missing = [
@@ -103,14 +128,14 @@ async def build_summary(
         "first_audio_latency_ms": first_audio,
         "cost_cents": {
             "median": cost_median,
-            "samples": len(calls) - cost_missing,
+            "samples": cost_samples,
             "missing": cost_missing,
-            "source": "vapi_report",
+            "source": "vapi_report" if cost_samples else "missing",
         },
         "samples": {
-            "calls": len(calls),
+            "calls": totals.calls,
             "calls_with_outcome": with_outcome,
-            "tool_invocations": len(latencies),
+            "tool_invocations": tool.samples,
         },
         "eval": evaluation,
         "missing": missing,

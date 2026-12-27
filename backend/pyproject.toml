@@ -18,13 +18,9 @@ dependencies = [
     "asyncpg>=0.32",
     "alembic>=1.20.1",
     "httpx>=0.29",
-    "google-api-python-client>=2.204.1",
     "google-auth>=2.63.5",
     "openai>=3.66",
-    "twilio>=9.14",
     "tzdata>=2026.6",
-    "prometheus-client>=0.26",
-    "prometheus-fastapi-instrumentator>=8.1.1",
 ]
 
 [project.optional-dependencies]

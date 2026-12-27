@@ -49,6 +49,13 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
     costs = [result.metrics.get("cost_cents") for result in graded]
     present_costs = [cost for cost in costs if cost is not None]
     coverage = rate(len(present_costs), len(results))
+    latency_samples: list[int | None] = []
+    for result in results:
+        samples = result.metrics.get("tool_latency_samples")
+        if isinstance(samples, list) and samples:
+            latency_samples.extend(samples)
+        else:
+            latency_samples.append(result.metrics.get("tool_latency_ms"))
     return {
         "cases": len(results),
         "graded_cases": len(graded),
@@ -63,9 +70,7 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
         "fallback_rate": rate(
             sum(1 for result in graded if result.outcome == "fallback_message"), len(graded)
         ),
-        "tool_latency_ms": percentile_summary(
-            result.metrics.get("tool_latency_ms") for result in results
-        ),
+        "tool_latency_ms": percentile_summary(latency_samples),
         "first_audio_latency_ms": percentile_summary(
             result.metrics.get("first_audio_latency_ms") for result in results
         ),

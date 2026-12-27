@@ -11,9 +11,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Profile = Literal["local", "acceptance"]
 
-# Unsigned webhooks would be trusted and the read-only dashboard would be open to anyone with
-# the URL, so these credentials are optional only for the local profile.
+# Unsigned webhooks would be trusted, the read-only dashboard open to anyone with the URL and a
+# missing database would only surface as 503s, so these are optional only for the local profile.
 REQUIRED_OUTSIDE_LOCAL = (
+    "database_url",
     "vapi_hmac_secret",
     "vapi_server_credential_id",
     "dashboard_operator_token",
@@ -51,6 +52,8 @@ class Settings(BaseSettings):
     tenant_phone_number: str | None = None
     tenant_transfer_number: str | None = None
     tenant_emergency_transfer_number: str | None = None
+    # SIP destination used instead of phone numbers when no outbound-capable PSTN number exists.
+    tenant_transfer_sip_uri: str | None = None
     tenant_booking_window_days: int | None = None
     tenant_slot_minutes: int | None = None
 

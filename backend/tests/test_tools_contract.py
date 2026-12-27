@@ -9,12 +9,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 
 from voice_booking.calendar_adapter import FakeCalendarAdapter, calendar_scope
 from voice_booking.config import get_settings
 from voice_booking.main import create_app
-from voice_booking.models import Alert, Appointment, Call, CallbackTask, ToolInvocation
+from voice_booking.models import Alert, Appointment, Call, CallbackTask, Tenant, ToolInvocation
 from voice_booking.security import SIGNATURE_HEADER, TIMESTAMP_HEADER, compute_signature
 
 SECRET = "tools-secret"
@@ -478,6 +478,56 @@ def test_rate_limit_rejects_the_second_call(client: TestClient, run_sql):
 
     assert first.status_code == 200
     assert second.status_code == 429
+
+
+def test_a_call_owned_by_another_tenant_is_rejected_without_side_effects(
+    client: TestClient, run_sql
+):
+    other_tenant_id = run_sql(
+        insert(Tenant.__table__)
+        .values(
+            slug="other",
+            display_name="Other HVAC",
+            timezone="America/New_York",
+            business_hours={"closures": []},
+            services=[{"code": "diagnostic", "label": "Diagnostic visit", "minutes": 30}],
+            transfer_number="+12025550160",
+            calendar_id="calendar-2",
+            phone_number_e164="+12025550190",
+            vapi_phone_number_id="pn-other",
+            booking_window_days=14,
+            slot_minutes=30,
+            booking_buffer_minutes=0,
+        )
+        .returning(Tenant.id)
+    )[0]["id"]
+    run_sql(
+        insert(Call.__table__).values(
+            tenant_id=other_tenant_id,
+            vapi_call_id="vapi-call-1",
+            from_number=PHONE,
+            to_number="+12025550190",
+            finalization_status="open",
+            transferred_to_human=False,
+        )
+    )
+
+    response = _post(
+        client,
+        "book_appointment",
+        {
+            "service": "diagnostic",
+            "slot_start": SLOT,
+            "customer_name": NAME,
+            "customer_phone": PHONE,
+        },
+    )
+
+    assert response.status_code == 200
+    assert _payload(response) == {"status": "failed", "reason": "unknown_tenant"}
+    assert _count(run_sql, Call) == 1
+    assert _count(run_sql, Appointment) == 0
+    assert _count(run_sql, ToolInvocation) == 0
 
 
 def test_a_long_transcript_envelope_is_accepted(client: TestClient):

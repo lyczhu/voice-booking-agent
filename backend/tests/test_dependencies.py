@@ -20,24 +20,14 @@ def test_openai_supports_structured_output_kwargs():
     assert "temperature" in params
 
 
-def test_twilio_client_constructs():
-    from twilio.rest import Client
-
-    Client("AC" + "0" * 32, "smoke-token")
-
-
-def test_google_calendar_resource_builds_offline():
+def test_google_auth_calendar_client_loads():
     from google.auth.credentials import AnonymousCredentials
-    from googleapiclient.discovery import build
+    from google.auth.transport.requests import Request
+    from google.oauth2 import service_account
 
-    service = build(
-        "calendar",
-        "v3",
-        credentials=AnonymousCredentials(),
-        static_discovery=True,
-        cache_discovery=False,
-    )
-    assert hasattr(service, "events")
+    assert AnonymousCredentials().token is None
+    assert Request is not None
+    assert service_account.Credentials is not None
 
 
 def test_pydantic_forbids_extra_keys():

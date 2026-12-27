@@ -10,9 +10,17 @@ from sqlalchemy import select
 
 from voice_booking.availability import WEEKDAYS
 from voice_booking.booking import book_appointment
-from voice_booking.calendar_adapter import CalendarEvent, FakeCalendarAdapter
+from voice_booking.calendar_adapter import (
+    CalendarEvent,
+    CalendarUnavailable,
+    FakeCalendarAdapter,
+)
 from voice_booking.models import Alert, Appointment, Call, Tenant
-from voice_booking.reconciliation import reconcile_active_appointments, sweep_expired_reservations
+from voice_booking.reconciliation import (
+    converge_missing_end_reports,
+    reconcile_active_appointments,
+    sweep_expired_reservations,
+)
 
 BUSINESS_HOURS = {
     **{day: [{"open": "09:00", "close": "17:00"}] for day in WEEKDAYS},
@@ -96,6 +104,14 @@ async def _status(session, appointment_id) -> str:
 
 async def _alert_types(session) -> list[str]:
     return list(await session.scalars(select(Alert.type).order_by(Alert.type)))
+
+
+class _UnavailableCalendar:
+    async def find_by_key(self, key: str):
+        raise CalendarUnavailable("calendar is down")
+
+    async def list_busy(self, time_min, time_max):
+        raise CalendarUnavailable("calendar is down")
 
 
 async def test_sweeper_releases_an_expired_placeholder(db_session):
@@ -202,3 +218,79 @@ async def test_reconciliation_alerts_only_once_per_problem(db_session):
     await reconcile_active_appointments(db_session, calendar, now_utc=NOW + timedelta(minutes=5))
 
     assert await _alert_types(db_session) == ["calendar_event_missing"]
+
+
+async def test_sweeper_waits_while_the_calendar_is_unreachable(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    row = await _placeholder(db_session, tenant, call, age_seconds=20)
+
+    handled = await sweep_expired_reservations(
+        db_session, _UnavailableCalendar(), now_utc=NOW
+    )
+
+    assert handled == 0
+    assert await _status(db_session, row.id) == "reserved"
+
+
+async def test_reconciliation_is_quiet_while_the_calendar_is_unreachable(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    calendar = FakeCalendarAdapter()
+    await _booked(db_session, calendar, tenant, call)
+
+    handled = await reconcile_active_appointments(
+        db_session, _UnavailableCalendar(), now_utc=NOW
+    )
+
+    assert handled == []
+    assert await _alert_types(db_session) == []
+
+
+async def test_a_reportless_call_converges_to_its_last_trusted_outcome(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    call.outcome = "message_taken"
+    call.ended_at = NOW - timedelta(seconds=61)
+    await db_session.commit()
+
+    converged = await converge_missing_end_reports(db_session, now_utc=NOW)
+
+    assert converged == 1
+    await db_session.refresh(call)
+    assert call.outcome == "message_taken"
+    assert call.finalization_status == "open"
+    assert await _alert_types(db_session) == ["end_report_missing"]
+
+
+async def test_a_reportless_call_without_an_outcome_converges_to_closed(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    call.ended_at = NOW - timedelta(seconds=61)
+    await db_session.commit()
+
+    await converge_missing_end_reports(db_session, now_utc=NOW)
+
+    await db_session.refresh(call)
+    assert call.outcome == "closed"
+    assert await _alert_types(db_session) == ["end_report_missing"]
+
+
+async def test_a_reportless_call_waits_for_the_grace_period_and_alerts_once(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    call.ended_at = NOW - timedelta(seconds=30)
+    await db_session.commit()
+
+    assert await converge_missing_end_reports(db_session, now_utc=NOW) == 0
+    assert await _alert_types(db_session) == []
+
+    later = NOW + timedelta(seconds=31)
+    assert await converge_missing_end_reports(db_session, now_utc=later) == 1
+    await converge_missing_end_reports(db_session, now_utc=later + timedelta(minutes=1))
+    assert await _alert_types(db_session) == ["end_report_missing"]
+
+
+async def test_a_final_call_is_not_converged(db_session):
+    tenant, call = await _tenant_and_call(db_session)
+    call.finalization_status = "final"
+    call.ended_at = NOW - timedelta(seconds=600)
+    await db_session.commit()
+
+    assert await converge_missing_end_reports(db_session, now_utc=NOW) == 0
+    assert await _alert_types(db_session) == []

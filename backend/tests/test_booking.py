@@ -256,13 +256,14 @@ async def test_conflict_after_the_calendar_write_deletes_the_extra_event(db_sess
 
 async def test_failed_compensation_parks_the_row_for_reconciliation(db_session):
     tenant, call = await _tenant_and_call(db_session)
+    expected_call_id = call.id
 
     async def another_agent_takes_the_slot() -> None:
         await db_session.execute(update(Appointment).values(status="failed"))
         db_session.add(
             Appointment(
                 tenant_id=tenant.id,
-                call_id=call.id,
+                call_id=expected_call_id,
                 calendar_event_key="competitor",
                 customer_name="Other",
                 customer_phone="+12025550102",
@@ -283,6 +284,7 @@ async def test_failed_compensation_parks_the_row_for_reconciliation(db_session):
     assert result.reason == "needs_reconciliation"
     assert (await _appointment(db_session, result.appointment_id))["status"] == "needs_reconciliation"
     assert await _count(db_session, Alert) == 1
+    assert await db_session.scalar(select(Alert.call_id)) == expected_call_id
     assert len(calendar.events) == 1
 
 

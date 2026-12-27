@@ -47,7 +47,7 @@ from voice_booking.schemas import (
     business_reason,
     failed,
 )
-from voice_booking.security import TOOL_MAX_BODY_BYTES, authenticate
+from voice_booking.security import TOOL_MAX_BODY_BYTES, authenticate, read_bounded_body
 from voice_booking.tenancy import resolve_tenant
 from voice_booking.vapi_events import (
     CallRef,
@@ -111,13 +111,9 @@ async def _handle(
     database: Database | None,
     calendar: CalendarAdapter,
 ) -> Response:
-    raw_body = await request.body()
-    if len(raw_body) > TOOL_MAX_BODY_BYTES:
-        logger.warning(
-            "tool_rejected tool=%s reason=request_too_large bytes=%s",
-            expected_tool,
-            len(raw_body),
-        )
+    raw_body = await read_bounded_body(request, TOOL_MAX_BODY_BYTES)
+    if raw_body is None:
+        logger.warning("tool_rejected tool=%s reason=request_too_large", expected_tool)
         return JSONResponse({"error": "request_too_large"}, status_code=413)
 
     rejected = authenticate(raw_body, request.headers, settings)
@@ -146,16 +142,19 @@ async def _handle(
                 call_ref.vapi_phone_number_id,
                 mask_phone(call_ref.to_number or ""),
             )
-            ignored = [
-                ToolCallOutcome(tool_call_id=call.tool_call_id, result=failed("unknown_tenant"))
-                for call in tool_calls
-            ]
-            return JSONResponse(render_tool_results(ignored))
+            return JSONResponse(render_tool_results(_unknown_tenant(tool_calls)))
 
         if not _allow(request, tenant.id, expected_tool):
             return JSONResponse({"error": "rate_limited"}, status_code=429)
 
         call_row = await _ensure_call(session, tenant, call_ref)
+        if call_row is None:
+            logger.warning(
+                "call_tenant_mismatch call_id=%s phone_id=%s",
+                call_ref.vapi_call_id,
+                call_ref.vapi_phone_number_id,
+            )
+            return JSONResponse(render_tool_results(_unknown_tenant(tool_calls)))
         now = _now(settings)
         results = [
             await _run_one(session, calendar, tenant, call_row, expected_tool, tool_call, now)
@@ -491,10 +490,17 @@ async def _replay(
     )
 
 
-async def _ensure_call(session: AsyncSession, tenant: Tenant, call_ref: CallRef) -> Call:
-    existing = await session.scalar(select(Call).where(Call.vapi_call_id == call_ref.vapi_call_id))
+async def _ensure_call(session: AsyncSession, tenant: Tenant, call_ref: CallRef) -> Call | None:
+    existing = await session.scalar(
+        select(Call).where(Call.vapi_call_id == call_ref.vapi_call_id, Call.tenant_id == tenant.id)
+    )
     if existing is not None:
         return existing
+    owner = await session.scalar(
+        select(Call.tenant_id).where(Call.vapi_call_id == call_ref.vapi_call_id)
+    )
+    if owner is not None:
+        return None
 
     # Tools can arrive before the status webhook, so the call row is created here if missing.
     statement = (
@@ -515,7 +521,16 @@ async def _ensure_call(session: AsyncSession, tenant: Tenant, call_ref: CallRef)
     await session.commit()
     if inserted is not None:
         return await session.get(Call, inserted)
-    return await session.scalar(select(Call).where(Call.vapi_call_id == call_ref.vapi_call_id))
+    return await session.scalar(
+        select(Call).where(Call.vapi_call_id == call_ref.vapi_call_id, Call.tenant_id == tenant.id)
+    )
+
+
+def _unknown_tenant(tool_calls: list[ToolCallCommand]) -> list[ToolCallOutcome]:
+    return [
+        ToolCallOutcome(tool_call_id=tool_call.tool_call_id, result=failed("unknown_tenant"))
+        for tool_call in tool_calls
+    ]
 
 
 def _arguments(value: Any) -> dict[str, Any] | None:
